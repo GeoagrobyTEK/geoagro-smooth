@@ -9,6 +9,9 @@ name: Release
 on:
   release:
     types: [published]
+  # Run by hand (Actions → Release → Run workflow) to build and check
+  # everything without publishing.
+  workflow_dispatch:
 
 jobs:
   wheels:
@@ -23,7 +26,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: cp README.md python/README.md
+      - run: cp README.md LICENSE python/
         shell: bash
       - uses: PyO3/maturin-action@v1
         with:
@@ -40,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cp README.md python/README.md
+      - run: cp README.md LICENSE python/
       - uses: PyO3/maturin-action@v1
         with:
           command: sdist
@@ -53,6 +56,7 @@ jobs:
 
   pypi:
     needs: [wheels, sdist]
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -77,6 +81,6 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: cargo install wasm-pack --locked
       - working-directory: js
-        run: cp ../README.md README.md && npm run build && npm test && npm publish --access public
+        run: cp ../README.md ../LICENSE . && npm run build && npm test && npm publish --access public ${{ github.event_name != 'release' && '--dry-run' || '' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
