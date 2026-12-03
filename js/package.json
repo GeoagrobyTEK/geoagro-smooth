@@ -1,0 +1,30 @@
+{
+  "name": "geoagro-smooth",
+  "version": "0.1.0",
+  "description": "Topology-preserving smoothing of polygon coverages from classified rasters (WGS84, WebAssembly)",
+  "license": "MIT",
+  "type": "module",
+  "repository": { "type": "git", "url": "git+https://github.com/GeoagrobyTEK/geoagro-smooth.git", "directory": "js" },
+  "keywords": ["gis", "geojson", "smoothing", "polygon", "topology", "raster", "wasm"],
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "node": "./lib/node.js",
+      "default": "./lib/web.js"
+    }
+  },
+  "types": "./lib/index.d.ts",
+  "files": [
+    "lib",
+    "pkg-node/geoagro_smooth_js*",
+    "pkg-node/package.json",
+    "pkg-web/geoagro_smooth_js*",
+    "pkg-web/package.json"
+  ],
+  "sideEffects": ["./lib/web.js"],
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/"
+  }
+}

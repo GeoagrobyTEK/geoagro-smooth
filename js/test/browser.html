@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>geoagro-smooth browser check</title>
+<pre id="out">loading…</pre>
+<script type="module">
+  // Manual check of the browser build: serve js/ and open /test/browser.html.
+  import { ready, smoothWithStats } from "../lib/web.js";
+  const out = document.getElementById("out");
+  try {
+    await ready;
+    const d = 2 / 111319.49;
+    const sq = (x) => [[[-61 + x * d, -36], [-61 + (x + 5) * d, -36], [-61 + (x + 5) * d, -36 + 5 * d], [-61 + x * d, -36 + 5 * d], [-61 + x * d, -36]]];
+    const fc = { type: "FeatureCollection", features: [0, 5].map((x) => ({ type: "Feature", properties: { x }, geometry: { type: "Polygon", coordinates: sq(x) } })) };
+    const r = smoothWithStats(fc, { scale: 5 });
+    out.textContent = "OK " + JSON.stringify({ n: r.data.features.length, props: r.data.features.map((f) => f.properties.x), swapped: r.swappedAreaM2 });
+  } catch (e) {
+    out.textContent = "ERROR " + e;
+  }
+</script>

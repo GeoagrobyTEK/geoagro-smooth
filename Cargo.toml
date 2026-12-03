@@ -1,0 +1,14 @@
+[workspace]
+members = ["core", "python", "js"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/GeoagrobyTEK/geoagro-smooth"
+authors = ["GeoAgro"]
+
+[profile.release]
+lto = true
+codegen-units = 1

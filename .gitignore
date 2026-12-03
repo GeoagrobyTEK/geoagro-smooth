@@ -1,0 +1,11 @@
+/target
+.venv/
+__pycache__/
+*.pyd
+*.so
+dist/
+node_modules/
+js/pkg-node/
+js/pkg-web/
+.pytest_cache/
+*.pdb

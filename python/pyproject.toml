@@ -1,0 +1,30 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "geoagro-smooth"
+description = "Topology-preserving smoothing of polygon coverages from classified rasters (WGS84)"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dependencies = ["shapely>=2.0"]
+keywords = ["gis", "smoothing", "polygon", "topology", "raster", "geopandas"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: GIS",
+]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+geopandas = ["geopandas>=0.14"]
+test = ["pytest", "geopandas>=0.14"]
+
+[project.urls]
+Repository = "https://github.com/GeoagrobyTEK/geoagro-smooth"
+
+[tool.maturin]
+python-source = "python"
+module-name = "geoagro_smooth._core"
+features = ["pyo3/extension-module"]
