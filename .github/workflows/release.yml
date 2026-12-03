@@ -1,12 +1,14 @@
-# Publishes on a version tag (v0.1.0, ...). Before the first release:
-# - PyPI: add this repository as a trusted publisher of "geoagro-smooth"
-#   (workflow release.yml, environment pypi).
-# - npm: add an NPM_TOKEN secret with publish rights.
+# Publishes to PyPI and npm when a GitHub release is published (as in
+# geoagrodatalab). Before the first release, the repository needs these secrets:
+# - PYPI_USERNAME / PYPI_PASSWORD: the same ones geoagrodatalab uses (with an
+#   API token, the username is __token__).
+# - NPM_TOKEN: an npm token with publish rights.
+# Bump the version in Cargo.toml (workspace) and js/package.json first.
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
 
 jobs:
   wheels:
@@ -52,15 +54,15 @@ jobs:
   pypi:
     needs: [wheels, sdist]
     runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      id-token: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          user: ${{ secrets.PYPI_USERNAME }}
+          password: ${{ secrets.PYPI_PASSWORD }}
 
   npm:
     runs-on: ubuntu-latest
