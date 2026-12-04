@@ -25,6 +25,8 @@
   "engines": { "node": ">=18" },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test \"test/*.test.js\"",
+    "demo": "node scripts/build.mjs && node scripts/serve.mjs",
+    "serve": "node scripts/serve.mjs"
   }
 }

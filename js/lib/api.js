@@ -1,4 +1,5 @@
-// Shared API on top of the wasm `smoothGeometries(geometries, scaleM, mode)`.
+// Shared API on top of the wasm
+// `smoothGeometries(geometries, scaleM, mode, reduceVertices, smoothOutline, pinCorners)`.
 
 const MODES = ["smooth", "simplify"];
 
@@ -14,12 +15,20 @@ function checkCrs(input) {
 const isGeometry = (g) => g == null || g.type === "Polygon" || g.type === "MultiPolygon";
 
 /**
- * @param {(geoms: any[], scale: number, mode: string) => {geometries: any[], swappedAreaM2: number}} smoothGeometries
+ * @param {(geoms: any[], scale: number, mode: string, reduceVertices: boolean, smoothOutline: boolean, pinCorners: boolean) => {geometries: any[], swappedAreaM2: number}} smoothGeometries
  */
 export function createApi(smoothGeometries) {
-  function smoothWithStats(input, { scale, mode = "smooth" } = {}) {
+  function smoothWithStats(input, { scale, mode = "smooth", reduceVertices, smoothOutline = false, pinCorners = false } = {}) {
     if (typeof scale !== "number") throw new TypeError("options.scale (meters) is required");
     if (!MODES.includes(mode)) throw new TypeError(`options.mode must be one of ${MODES.join(", ")}`);
+    if (reduceVertices !== undefined && typeof reduceVertices !== "boolean") {
+      throw new TypeError("options.reduceVertices must be a boolean");
+    }
+    if (typeof smoothOutline !== "boolean") throw new TypeError("options.smoothOutline must be a boolean");
+    if (typeof pinCorners !== "boolean") throw new TypeError("options.pinCorners must be a boolean");
+    if (mode === "simplify" && reduceVertices === false) {
+      throw new TypeError('mode "simplify" always reduces vertices; to keep them, use mode "smooth"');
+    }
     checkCrs(input);
 
     let features = null; // Features whose geometries we smooth, if any.
@@ -33,7 +42,7 @@ export function createApi(smoothGeometries) {
     const bad = geoms.find((g) => !isGeometry(g));
     if (bad) throw new TypeError(`only Polygon and MultiPolygon are supported, got ${bad.type}`);
 
-    const { geometries, swappedAreaM2 } = smoothGeometries(geoms, scale, mode);
+    const { geometries, swappedAreaM2 } = smoothGeometries(geoms, scale, mode, reduceVertices ?? false, smoothOutline, pinCorners);
     let data;
     if (!features) data = Array.isArray(input) ? geometries : geometries[0];
     else {

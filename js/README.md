@@ -9,18 +9,22 @@
 NDVI zones, prescriptions) without opening gaps or overlaps between classes.**
 One Rust engine, with packages for Python and JavaScript.
 
-![A 7-class yield map before and after smoothing](https://raw.githubusercontent.com/GeoagrobyTEK/geoagro-smooth/main/docs/images/before_after.png)
+![A 5-class yield map before and after smoothing](https://raw.githubusercontent.com/GeoagrobyTEK/geoagro-smooth/main/docs/images/before_after.png)
 
 ```python
 import geoagro_smooth
-smoothed = geoagro_smooth.smooth(zones_gdf, scale=8)   # GeoDataFrame in, GeoDataFrame out
+smoothed = geoagro_smooth.smooth(zones_gdf, scale=6)   # GeoDataFrame in, GeoDataFrame out
 ```
 
 ```js
 import { ready, smooth } from "geoagro-smooth";
 await ready;
-const smoothed = smooth(featureCollection, { scale: 8 }); // GeoJSON in, GeoJSON out
+const smoothed = smooth(featureCollection, { scale: 6 }); // GeoJSON in, GeoJSON out
 ```
+
+**[Try it in your browser](https://geoagrobytek.github.io/geoagro-smooth/)** with your own layer (zipped
+shapefile or GeoJSON) or a sample map. Nothing is uploaded: it runs on your
+machine.
 
 ## Why
 
@@ -44,7 +48,10 @@ layer.</sub>
 - **Topology preserved.**
   - Shared borders stay shared.
   - Points where three or more classes meet do not move.
-  - The field outline and uncovered holes are left exactly as they are.
+  - Pixels joined only by a corner come apart a little instead of hanging
+    from that point.
+  - The field outline and uncovered holes are left exactly as they are
+    (unless you ask to smooth them too).
 - **Valid output.**
   - There are never gaps, overlaps or self-intersections.
   - A border whose smoothing would cause a problem is redone at a smaller
@@ -52,14 +59,16 @@ layer.</sub>
 - **Little area changes class.**
   - Borders are smoothed with Taubin's filter, which does not shrink shapes,
     so they run through the middle of the pixel stairs.
-  - In the map above, 3.9% of the area changes class at an 8 m scale (4
+  - In the map above, 6.0% of the area changes class at a 6 m scale (3
     pixels).
 - **Handles real-world inputs.**
   - Coordinates rounded to ~1 cm.
   - T-junctions, where one side of a border has a vertex the other lacks.
   - Dust-sized polygons left over by the polygonization.
-- **Fast.** The 51 ha, 7-class map above (27,000 vertices) takes about 20 ms
-  in Python and 40 ms in JavaScript.
+  - Holes given to the wrong polygon of a MultiPolygon, as some shapefile
+    readers do.
+- **Fast.** A 51 ha, 7-class field map (27,000 vertices) takes about 35 ms
+  in Python and 60 ms in JavaScript (20 and 35 ms with `reduce_vertices`).
 - **Easy to use.** GeoDataFrame / GeoSeries / shapely in Python, GeoJSON in
   JavaScript (Node and browsers, through WebAssembly), and a plain Rust API.
 
@@ -83,10 +92,13 @@ import geoagro_smooth
 
 zones = gpd.read_file("yield_zones.shp").to_crs(4326)
 
-smoothed = geoagro_smooth.smooth(zones, scale=8)                  # curved borders
-simplified = geoagro_smooth.smooth(zones, scale=4, mode="simplify")  # straight borders
+# 2 m pixels: scale = 3 pixels (see "Choosing the scale")
+smoothed = geoagro_smooth.smooth(zones, scale=6)                  # curved borders
+lighter = geoagro_smooth.smooth(zones, scale=6, reduce_vertices=True)  # curved, fewer vertices
+rounded = geoagro_smooth.smooth(zones, scale=6, smooth_outline=True)  # the field outline too
+simplified = geoagro_smooth.smooth(zones, scale=6, mode="simplify")  # straight borders
 
-result = geoagro_smooth.smooth_with_stats(zones, scale=8)
+result = geoagro_smooth.smooth_with_stats(zones, scale=6)
 print(f"{result.swapped_area_m2 / 10_000:.2f} ha changed class")
 result.data.to_file("yield_zones_smooth.gpkg")
 ```
@@ -105,8 +117,10 @@ import { ready, smooth, smoothWithStats } from "geoagro-smooth";
 
 await ready; // loads the WebAssembly engine (immediate in Node)
 
-const smoothed = smooth(featureCollection, { scale: 8 });
-const { data, swappedAreaM2 } = smoothWithStats(featureCollection, { scale: 8, mode: "smooth" });
+const smoothed = smooth(featureCollection, { scale: 6 });
+const lighter = smooth(featureCollection, { scale: 6, reduceVertices: true });
+const rounded = smooth(featureCollection, { scale: 6, smoothOutline: true });
+const { data, swappedAreaM2 } = smoothWithStats(featureCollection, { scale: 6, mode: "smooth" });
 ```
 
 `smooth` accepts:
@@ -120,23 +134,58 @@ types are included. In browsers it loads as an ES module and fetches its
 ### Rust
 
 ```rust
-use geoagro_smooth::{smooth_coverage, Mode};
+use geoagro_smooth::{smooth_coverage, smooth_coverage_with, Mode, Options};
 
-let out = smooth_coverage(&zones, 8.0, Mode::Smooth)?; // zones: Vec<Vec<Polygon>>
+let out = smooth_coverage(&zones, 6.0, Mode::Smooth)?; // zones: Vec<Vec<Polygon>>
 println!("{} m² changed class", out.swapped_area_m2);
+
+let reduce = Options { reduce_vertices: true, ..Options::default() };
+let lighter = smooth_coverage_with(&zones, 6.0, reduce)?;
 ```
 
 ## Choosing the scale
 
 ![Smoothing scales and modes](https://raw.githubusercontent.com/GeoagrobyTEK/geoagro-smooth/main/docs/images/scales.png)
 
-<sub>The dashed lines are the original pixel borders.</sub>
+<sub>2 m pixels at 1, 3 and 5 pixels, and `"simplify"` at 3 pixels. The dashed
+lines are the original pixel borders.</sub>
 
-- **`scale` is in meters.** A good starting point is **3 to 5 times the pixel
-  size**: 6 to 10 m for 2 m pixels, 30 to 50 m for 10 m Sentinel-2 pixels.
-  - Smaller values follow the pixels more closely.
-  - Larger values give rounder shapes and fewer vertices, but more area
-    changes class.
+- **`scale` is in meters.** Start from the pixel size of the raster the
+  zones come from:
+
+  | Pixel size | Recommended `scale` | Example |
+  |---|---|---|
+  | 5 m or more | **1 pixel** | 10 m for Sentinel-2, 30 m for Landsat |
+  | under 5 m | **3 pixels** | 6 m for 2 m pixels, 1.5 m for 0.5 m drone imagery |
+
+  - At 1 pixel the borders stay closest to the raster. Only the one-pixel
+    teeth go away: where a border crosses the grid at a gentle slope, its
+    steps span several pixels and stay visible, rounded. With large pixels
+    that is usually what you want; with small ones it still looks stepped,
+    so use 3 pixels.
+  - Larger values give rounder shapes, but more area changes class.
+  - The [test bench](https://geoagrobytek.github.io/geoagro-smooth/) estimates the pixel size of a layer and starts
+    from the recommended scale.
+- **By default the borders keep their vertex density**: each shared border
+  keeps at least as many vertices as it had, spread along the curve, so the
+  curves look smooth up close. **`reduce_vertices=True`** (`reduceVertices:
+  true` in JavaScript) smooths the same way and then drops the vertices the
+  curve does not need: several times fewer vertices and smaller files, with
+  borders that look polygonal when zoomed in.
+- **`smooth_outline=True`** (`smoothOutline: true`) also smooths (or
+  simplifies) the outline of the layer and the holes no class covers. By
+  default they keep the exact field boundary. The area gained or lost there
+  counts in the swapped area.
+- **`pin_corners=True`** (`pinCorners: true`) keeps fixed the vertices
+  where polygons only touch: two pixels joined by a corner, or a hole that
+  touches the edge of its polygon. By default they are free, so the borders
+  run past them and the parts come apart a little. Fixed, a pixel joined by a
+  corner gets rounded hanging from that point.
+
+  ![pin_corners on and off, in the test bench](https://raw.githubusercontent.com/GeoagrobyTEK/geoagro-smooth/main/docs/images/pin_corners.png)
+
+  <sub>A field's zones with 20 m pixels, smoothed at 20 m. Dashed: the original
+  pixel borders.</sub>
 - **`mode="simplify"`** gives fewer vertices and straight borders
   (Douglas-Peucker with tolerance `scale`). It is useful when the output feeds
   machinery with vertex limits.
@@ -147,8 +196,11 @@ println!("{} m² changed class", out.swapped_area_m2);
 
 | Parameter | Description |
 |---|---|
-| `scale` | Meters. In `"smooth"` mode it is the smoothing scale; in `"simplify"` mode it is the Douglas-Peucker tolerance. `0` returns the input unchanged. |
+| `scale` | Meters. In `"smooth"` mode it is the smoothing scale; in `"simplify"` mode it is the Douglas-Peucker tolerance. `0` returns the input unchanged. Recommended: 1 pixel for pixels of 5 m or more, 3 pixels for smaller ones. |
 | `mode` | `"smooth"` (default): curved borders without stairs. `"simplify"`: fewer vertices, straight borders. |
+| `reduce_vertices` / `reduceVertices` | Only for `"smooth"`. `False` (default): every shared border keeps at least as many vertices as it had, spread along the curve. `True`: drop the vertices the curve does not need. `"simplify"` always reduces vertices, so it rejects `False`. |
+| `pin_corners` / `pinCorners` | `False` (default): where polygons only touch at a vertex (pixels joined by a corner, a hole touching its polygon's edge), the borders run past it and come apart a little. `True`: that vertex stays fixed. Vertices where different polygons meet along borders are always fixed. |
+| `smooth_outline` / `smoothOutline` | `False` (default): the outline of the layer and uncovered holes are left exactly as they are. `True`: they are reshaped like the shared borders, with the points where they meet a shared border fixed. |
 
 Each input geometry is one **zone**: a class (MultiPolygon), a feature, or a
 single polygon. Neighbors must share their border vertices, as they do when
@@ -156,22 +208,94 @@ they come from the same raster (for example `gdal_polygonize`,
 `rasterio.features.shapes`, or the vectorizer of your platform). Missing
 vertices at T-junctions are added automatically.
 
+## Compared with Smoothify
+
+[Smoothify](https://github.com/DPIRD-DMA/Smoothify) smooths each polygon on
+its own (Chaikin's corner cutting), which works very well for a single class.
+
+**Several classes.** Smoothify can run class by class (`merge_field`), but the
+two sides of a shared border are rebuilt separately and do not match.
+
+![Smoothify class by class vs. geoagro-smooth on a 5-class map](https://raw.githubusercontent.com/GeoagrobyTEK/geoagro-smooth/main/docs/images/smoothify_coverage.png)
+
+The same happens on a real field's management zones (20 m pixels), here
+where pixels of a class touch only by a corner:
+
+![Smoothify class by class vs. geoagro-smooth on a field's zones, where pixels touch by a corner](https://raw.githubusercontent.com/GeoagrobyTEK/geoagro-smooth/main/docs/images/smoothify_field.png)
+
+**One class.** On Smoothify's own example of water bodies (9 m pixels), the
+difference is where pixels touch only by a corner. Smoothify merges those
+polygons by default (`merge_collection=True`). geoagro-smooth keeps them apart
+and lets each one round off on its own (or, with `pin_corners=True`, keeps
+them joined at that point).
+
+![Smoothify vs. geoagro-smooth on water bodies with pixels joined by a corner](https://raw.githubusercontent.com/GeoagrobyTEK/geoagro-smooth/main/docs/images/smoothify_water.png)
+
+| Layer | Tool | Gaps / overlaps | Border moved | Vertices | Time |
+|---|---|---|---|---|---|
+| 5 classes, 2 m pixels, 10.6 ha | Smoothify 0.3, 3 iterations, by class | 1.6% / 1.6% | | 90,002 | 0.4 s |
+| | geoagro-smooth, 6 m (3 pixels) | 0 / 0 | | 12,926 | 8 ms |
+| | same, `reduce_vertices=True` | 0 / 0 | | 5,398 | 7 ms |
+| Field zones, 3 classes, 20 m pixels, 87 ha | Smoothify 0.3, 3 iterations, by class | 2.7% / 2.1% | | 6,678 | 40–70 ms |
+| | geoagro-smooth, 20 m (1 pixel) | 0 / 0 | | 2,252 | 1–2 ms |
+| | same, `reduce_vertices=True` | 0 / 0 | | 884 | 1 ms |
+| Water bodies, 9 m pixels, 625 polygons | Smoothify 0.3, 3 iterations | – / 0 | 1.52% | 422,509 | 1.5–2.3 s |
+| | geoagro-smooth, 9 m (1 pixel) | – / 0 | 0.43% | 227,891 | 0.9–1.3 s |
+| | same, `reduce_vertices=True` | – / 0 | 0.48% | 72,543 | 0.3–0.5 s |
+| Water bodies (NAIP), 1 m pixels, 114 polygons | Smoothify 0.3, 3 iterations | – / 0 | 0.52% | 572,619 | 2.8–3.3 s |
+| | geoagro-smooth, 3 m (3 pixels) | – / 0 | 0.46% | 114,574 | 0.4–0.5 s |
+| | same, `reduce_vertices=True` | – / 0 | 0.49% | 28,562 | 0.2–0.3 s |
+
+<sub>Gaps only apply to several classes. Border moved: area between the original and the smoothed borders, as a share
+of the layer. Times on one core of the same machine; they vary between runs.
+The single-class runs smooth the outline too (`smooth_outline=True`). The water layers are from
+Smoothify's repository (`examples/Water.gpkg` and
+`tests/test_data/naip_owm_water_bodies.geojson`). Scripts:
+`docs/compare_smoothify.py`, `docs/compare_smoothify_single.py` and
+`docs/smoothify_figures.py`.</sub>
+
+## Test bench
+
+**[Open it in your browser](https://geoagrobytek.github.io/geoagro-smooth/)**: load a layer and try the options live
+on a map, without installing anything.
+
+![The test bench, on the sample map at 6 m with the original borders and the vertices shown](https://raw.githubusercontent.com/GeoagrobyTEK/geoagro-smooth/main/docs/images/test_bench.png)
+
+- Loads a zipped shapefile, `.shp` + `.dbf` + `.prj`, or GeoJSON, in any CRS
+  with a `.prj`, or a sample map.
+- Estimates the pixel size and starts from the recommended scale.
+- Shows vertices, area that changed class, time and file sizes before and
+  after, and downloads the result as GeoJSON.
+- Writes the Python and JavaScript code for the options you chose.
+- Keeps the options in the address, so a link reopens the same settings.
+
+To run it from a clone of this repository (needs Rust and
+[wasm-pack](https://rustwasm.github.io/wasm-pack/)):
+
+```bash
+cd js && npm run demo     # builds the engine and opens http://127.0.0.1:8765/demo/
+```
+
 ## How it works
 
 1. **Topology.**
    - Rings are split into *edges* between *nodes*, the points where three or
-     more zones meet.
+     more zones meet. A vertex where rings only touch (pixels joined by a
+     corner) is not a node, unless `pin_corners` is on.
    - An edge used by two different zones is *shared*. The others (the outline,
-     uncovered holes) are left untouched.
+     uncovered holes) are left untouched, unless `smooth_outline` is on.
    - Vertices within 5 cm of a neighbor's side are inserted into it.
    - Rings under 0.01 m² are dropped.
-2. **Smoothing.** Each shared edge is processed in a local metric projection,
-   with its two end nodes fixed:
+2. **Smoothing.** Each shared edge (with `smooth_outline`, every edge) is
+   processed in a local metric projection, with its two end nodes fixed:
    - it is resampled every `scale / 2`;
    - it is smoothed with Taubin's λ|μ filter (20 passes), a low-pass filter
      that, unlike Chaikin's or plain Laplacian smoothing, does not shrink
      shapes;
-   - extra vertices are removed with Douglas-Peucker at `scale / 10`.
+   - if fewer points remain than the edge had, a Catmull-Rom spline is
+     drawn through them and split into as many equal pieces as the edge had;
+   - or, with `reduce_vertices` on, extra vertices are removed with
+     Douglas-Peucker at `scale / 10`.
 3. **Checks.** The result is checked for:
    - crossings between any edges;
    - rings changing area by more than 20%;
@@ -182,7 +306,8 @@ vertices at T-junctions are added automatically.
 4. **Assembly.** Every zone is rebuilt from the same reshaped edges.
 
 The *swapped area* is the area between the original and the new borders, which
-is the area that changed zone.
+is the area that changed zone (with `smooth_outline`, plus the area that
+entered or left the layer at its outline).
 
 ## Development
 
@@ -199,9 +324,17 @@ npm run build && npm test
 
 - **Real-layer tests.** They are skipped unless you set `GEOAGRO_SMOOTH_FILE`
   (Python, any file GeoPandas reads) or `GEOAGRO_SMOOTH_GEOJSON` (JS).
-- **Browser build.** To check it, serve `js/` and open `test/browser.html`.
+- **Browser build.** To check it, run `npm run serve` in `js/` and open
+  `/test/browser.html`.
+- **Test bench.** `js/demo/`, published on GitHub Pages by
+  `.github/workflows/pages.yml` on every push to `main` that touches the
+  engine or the JS package. `npm run serve` serves it without rebuilding.
 - **README figures.** They come from `python docs/make_figures.py <layer>
-  <class column>`. Run without arguments, it uses a synthetic map.
+  <class column>` (run without arguments, it uses a synthetic map) and
+  `python docs/smoothify_figures.py <Water.gpkg> <zones> <class column>
+  <pixel m>`. The screenshots of the test bench are taken with a headless
+  browser: the page takes `url`, `scale`, `mode`, `reduce`, `outline`, `pin`,
+  `verts` and `view=lat,lng,zoom` in the address.
 - **Releases.** Publishing a GitHub release publishes to PyPI and npm (see
   `.github/workflows/release.yml`). Bump the version in `Cargo.toml` and
   `js/package.json` first.

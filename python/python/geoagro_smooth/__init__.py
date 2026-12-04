@@ -32,7 +32,8 @@ class SmoothResult(NamedTuple):
 
     #: Same type as the input, with the geometries reshaped.
     data: Any
-    #: Area that moved from one polygon to a neighbor, in m².
+    #: Area that moved from one polygon to a neighbor, in m² (with
+    #: ``smooth_outline``, also the area gained or lost at the outline).
     swapped_area_m2: float
 
 
@@ -48,10 +49,20 @@ def _check_crs(data: Any) -> None:
         )
 
 
-def smooth_with_stats(data: Any, scale: float, *, mode: str = "smooth") -> SmoothResult:
+def smooth_with_stats(
+    data: Any,
+    scale: float,
+    *,
+    mode: str = "smooth",
+    reduce_vertices: bool | None = None,
+    smooth_outline: bool = False,
+    pin_corners: bool = False,
+) -> SmoothResult:
     """Like :func:`smooth`, but also returns the area that changed polygon."""
     if mode not in _MODES:
         raise ValueError(f"mode must be one of {_MODES}, got {mode!r}")
+    if mode == "simplify" and reduce_vertices is False:
+        raise ValueError('mode "simplify" always reduces vertices; to keep them, use mode "smooth"')
     _check_crs(data)
 
     single = isinstance(data, shapely.Geometry)
@@ -70,7 +81,7 @@ def smooth_with_stats(data: Any, scale: float, *, mode: str = "smooth") -> Smoot
             raise TypeError(f"only Polygon and MultiPolygon are supported, got {g.geom_type}")
 
     wkb = shapely.to_wkb(geoms, output_dimension=2)
-    out_wkb, swapped = smooth_wkb(list(wkb), float(scale), mode)
+    out_wkb, swapped = smooth_wkb(list(wkb), float(scale), mode, bool(reduce_vertices), bool(smooth_outline), bool(pin_corners))
     out = shapely.from_wkb(np.array(out_wkb, dtype=object))
 
     if single:
@@ -87,7 +98,15 @@ def smooth_with_stats(data: Any, scale: float, *, mode: str = "smooth") -> Smoot
     return SmoothResult(result, swapped)
 
 
-def smooth(data: Any, scale: float, *, mode: str = "smooth") -> Any:
+def smooth(
+    data: Any,
+    scale: float,
+    *,
+    mode: str = "smooth",
+    reduce_vertices: bool | None = None,
+    smooth_outline: bool = False,
+    pin_corners: bool = False,
+) -> Any:
     """Smooth (or simplify) the borders shared between polygons.
 
     Parameters
@@ -105,10 +124,34 @@ def smooth(data: Any, scale: float, *, mode: str = "smooth") -> Any:
     mode
         ``"smooth"`` for curved borders without the pixel stairs,
         ``"simplify"`` for fewer vertices and straight borders.
+    reduce_vertices
+        In ``"smooth"`` mode, drop the vertices the smoothed curve does not
+        need. By default every shared border keeps at least as many
+        vertices as it had, spread along the curve. ``"simplify"`` always
+        reduces vertices.
+    smooth_outline
+        Also reshape the borders used by a single polygon: the outline of
+        the layer and the holes no polygon covers. By default (``False``)
+        they are left exactly as they are. The area gained or lost there
+        counts in the swapped area.
+    pin_corners
+        Keep fixed the vertices where polygons only touch, like two pixels
+        joined by a corner or a hole touching the edge of its polygon. By
+        default (``False``) the borders run past them and the parts come
+        apart a little; fixed, each part is rounded hanging from that point.
+        Vertices where different polygons meet along borders are always
+        fixed.
 
     Returns
     -------
     The same type as ``data`` (a copy), with the geometries reshaped and
     every other column untouched.
     """
-    return smooth_with_stats(data, scale, mode=mode).data
+    return smooth_with_stats(
+        data,
+        scale,
+        mode=mode,
+        reduce_vertices=reduce_vertices,
+        smooth_outline=smooth_outline,
+        pin_corners=pin_corners,
+    ).data

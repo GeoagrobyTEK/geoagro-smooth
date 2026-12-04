@@ -1,23 +1,29 @@
 //! Python bindings: `geoagro_smooth._core`. The friendly API (shapely,
 //! GeoPandas) lives in `python/geoagro_smooth/__init__.py`.
 
-use geoagro_smooth::{smooth_coverage, wkb, Mode};
+use geoagro_smooth::{smooth_coverage_with, wkb, Mode, Options};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-/// smooth_wkb(geoms, scale_m, mode) -> (list[bytes | None], swapped_area_m2)
+/// smooth_wkb(geoms, scale_m, mode, reduce_vertices=False, smooth_outline=False, pin_corners=False)
+///     -> (list[bytes | None], swapped_area_m2)
 ///
 /// `geoms`: one WKB Polygon/MultiPolygon (or None) per zone.
 #[pyfunction]
+#[pyo3(signature = (geoms, scale_m, mode, reduce_vertices = false, smooth_outline = false, pin_corners = false))]
 fn smooth_wkb(
     py: Python<'_>,
     geoms: Vec<Option<Bound<'_, PyBytes>>>,
     scale_m: f64,
     mode: &str,
+    reduce_vertices: bool,
+    smooth_outline: bool,
+    pin_corners: bool,
 ) -> PyResult<(Vec<Option<Py<PyBytes>>>, f64)> {
     let err = |e: geoagro_smooth::Error| PyValueError::new_err(e.to_string());
     let mode: Mode = mode.parse().map_err(err)?;
+    let options = Options { mode, reduce_vertices, smooth_outline, pin_corners };
     let parsed: Vec<Option<wkb::Geometry>> = geoms
         .iter()
         .map(|g| g.as_ref().map(|b| wkb::read(b.as_bytes())).transpose())
@@ -27,7 +33,7 @@ fn smooth_wkb(
         parsed.iter().map(|g| g.as_ref().map(|g| g.polygons.clone()).unwrap_or_default()).collect();
     let (out, swapped) = py
         .detach(|| {
-            smooth_coverage(&zones, scale_m, mode).map(|o| {
+            smooth_coverage_with(&zones, scale_m, options).map(|o| {
                 let bytes: Vec<Option<Vec<u8>>> = o
                     .zones
                     .iter()

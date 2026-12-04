@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>geoagro-smooth · banco de pruebas</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 13px/1.4 system-ui, sans-serif; color: #1d2b22; }
+  body { display: grid; grid-template-columns: 300px 1fr; }
+  aside { padding: 14px; overflow-y: auto; border-right: 1px solid #d5ddd7; background: #f7faf8; }
+  h1 { font-size: 15px; margin: 0 0 12px; }
+  h1 span { color: #2e9b4e; }
+  fieldset { border: 1px solid #d5ddd7; border-radius: 6px; margin: 0 0 12px; padding: 8px 10px 10px; min-width: 0; }
+  legend { font-weight: 600; padding: 0 4px; }
+  label { display: block; margin: 6px 0; }
+  label.inline { display: flex; align-items: center; gap: 6px; }
+  input[type=range] { width: 100%; }
+  input[type=number] { width: 70px; }
+  select, button { font: inherit; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row input[type=range] { flex: 1; }
+  #drop { border: 2px dashed #9fb8a7; border-radius: 6px; padding: 14px 8px; text-align: center; cursor: pointer; color: #4a6152; }
+  #drop.over { background: #e3f2e7; border-color: #2e9b4e; }
+  #drop small { display: block; margin-top: 4px; color: #6b8072; }
+  #file { display: none; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 2px 0; }
+  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  td.sep { border-top: 1px solid #d5ddd7; padding: 0; height: 6px; }
+  #msg { margin: 8px 0 0; color: #a33; white-space: pre-wrap; }
+  #msg.ok { color: #4a6152; }
+  .hint { color: #6b8072; font-size: 12px; }
+  button { width: 100%; padding: 6px; border: 1px solid #2e9b4e; background: #2e9b4e; color: white; border-radius: 4px; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.link { width: auto; padding: 0; border: 0; background: none; color: #2e7d45; text-decoration: underline; cursor: pointer; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 6px; }
+  .tabs button { width: auto; flex: 1; padding: 3px; background: white; color: #2e7d45; }
+  .tabs button.on { background: #2e9b4e; color: white; }
+  pre { margin: 0; padding: 8px; background: #1d2b22; color: #e6efe8; border-radius: 4px; font: 11.5px/1.45 ui-monospace, Consolas, monospace; overflow-x: auto; white-space: pre; }
+  #copy { margin-top: 6px; }
+  #download { margin-bottom: 12px; }
+  #map { height: 100%; }
+</style>
+</head>
+<body>
+<aside>
+  <h1><span>geoagro-smooth</span> · banco de pruebas</h1>
+
+  <fieldset>
+    <legend>Capa</legend>
+    <div id="drop">
+      Soltá acá o hacé clic
+      <small>.zip con el shape, o .shp + .dbf + .prj juntos, o .geojson</small>
+    </div>
+    <input id="file" type="file" multiple accept=".zip,.shp,.dbf,.prj,.cpg,.geojson,.json" />
+    <div class="hint">o <button class="link" id="sample">probar con un mapa de ejemplo</button> (5 clases, píxeles de 2 m)</div>
+    <label>Colorear por
+      <select id="colorBy"></select>
+    </label>
+    <div id="msg" class="ok"></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Opciones</legend>
+    <label>Escala (m)
+      <div class="row">
+        <input id="scaleRange" type="range" min="0" max="60" step="0.5" value="8" />
+        <input id="scale" type="number" min="0" step="0.5" value="8" />
+      </div>
+    </label>
+    <div class="hint" id="pixelHint">Recomendado: el píxel del raster si es de 5 m o más, 3 píxeles si es más chico.</div>
+    <label>Modo
+      <select id="mode">
+        <option value="smooth">smooth: bordes curvos</option>
+        <option value="simplify">simplify: bordes rectos</option>
+      </select>
+    </label>
+    <label class="inline"><input id="reduce" type="checkbox" /> Reducir vértices</label>
+    <div class="hint" id="reduceHint"></div>
+    <label class="inline"><input id="outline" type="checkbox" /> Suavizar el contorno</label>
+    <div class="hint" id="outlineHint"></div>
+    <label class="inline"><input id="pinCorners" type="checkbox" /> Fijar uniones por un vértice</label>
+    <div class="hint" id="pinHint"></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Ver</legend>
+    <label class="inline"><input id="showOrig" type="checkbox" checked /> Bordes originales (punteado)</label>
+    <label class="inline"><input id="showVerts" type="checkbox" /> Vértices del resultado</label>
+    <label class="inline"><input id="showFill" type="checkbox" checked /> Relleno por clase</label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Resultado</legend>
+    <table>
+      <tr><td>Polígonos</td><td id="sFeat">–</td></tr>
+      <tr><td>Vértices antes</td><td id="sBefore">–</td></tr>
+      <tr><td>Vértices después</td><td id="sAfter">–</td></tr>
+      <tr><td id="sSwapLabel">Superficie que cambia de clase</td><td id="sSwap">–</td></tr>
+      <tr><td>Tiempo</td><td id="sTime">–</td></tr>
+      <tr><td colspan="2" class="sep"></td></tr>
+      <tr><td>Archivo cargado</td><td id="sFile">–</td></tr>
+      <tr><td>GeoJSON original</td><td id="sJsonBefore">–</td></tr>
+      <tr><td>GeoJSON resultante</td><td id="sJsonAfter">–</td></tr>
+    </table>
+    <label>Decimales al exportar
+      <select id="decimals">
+        <option value="">todos (sin redondear)</option>
+        <option value="9">9 (~0,1 mm)</option>
+        <option value="8">8 (~1 mm)</option>
+        <option value="7">7 (~1 cm)</option>
+        <option value="6">6 (~10 cm)</option>
+      </select>
+    </label>
+    <div class="hint">El GeoJSON original es la capa cargada escrita como GeoJSON. Los vértices nuevos salen con todos los decimales; para comparar pesos con una capa que tenía menos, redondeá. El resultante es el que se descarga.</div>
+  </fieldset>
+
+  <button id="download" disabled>Descargar resultado (GeoJSON)</button>
+
+  <fieldset>
+    <legend>Código con esta configuración</legend>
+    <div class="tabs"><button id="tabPy" class="on">Python</button><button id="tabJs">JavaScript</button></div>
+    <pre id="code"></pre>
+    <button id="copy">Copiar</button>
+  </fieldset>
+</aside>
+<div id="map"></div>
+
+<script type="module">
+  import shp, { parseShp, parseDbf, combine } from "https://esm.sh/shpjs@6";
+  import { ready, smoothWithStats } from "../lib/web.js";
+
+  const $ = (id) => document.getElementById(id);
+  const msg = (text, ok = false) => { $("msg").textContent = text; $("msg").className = ok ? "ok" : ""; };
+
+  // ---- Mapa ----
+  const map = L.map("map", { preferCanvas: true }).setView([-36, -61], 5);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 22,
+    maxNativeZoom: 19,
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(map);
+  const renderer = L.canvas({ padding: 0.5 });
+  let resultLayer = null, origLayer = null, vertLayer = null;
+
+  // ---- Estado ----
+  let input = null;   // FeatureCollection en WGS84
+  let result = null;
+  let resultJson = "";  // el resultado tal como se descarga
+  let inputJsonBytes = 0;
+  let inputName = "capa.geojson";  // para el código de ejemplo
+
+  const bytes = (s) => new Blob([s]).size;
+  const num = (v, digits = 0) => v.toLocaleString("es", { useGrouping: "always", minimumFractionDigits: digits, maximumFractionDigits: digits });
+  function rounded(fc, d) {
+    if (d === "") return fc;
+    const k = 10 ** Number(d);
+    const r = (c) => (typeof c[0] === "number" ? [Math.round(c[0] * k) / k, Math.round(c[1] * k) / k] : c.map(r));
+    return { ...fc, features: fc.features.map((f) => (f.geometry ? { ...f, geometry: { ...f.geometry, coordinates: r(f.geometry.coordinates) } } : f)) };
+  }
+  function size(n) {
+    const fmt = (v) => v.toLocaleString("es", { maximumFractionDigits: v < 10 ? 2 : 1 });
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 ** 2) return `${fmt(n / 1024)} KB`;
+    return `${fmt(n / 1024 ** 2)} MB`;
+  }
+  let colors = new Map();
+
+  const PALETTE = ["#d7191c", "#fdae61", "#ffffbf", "#a6d96a", "#1a9641", "#2b83ba", "#abdda4", "#e66101", "#5e3c99", "#b2abd2", "#f1b6da", "#4dac26"];
+
+  // ---- Carga ----
+  const drop = $("drop");
+  drop.onclick = () => $("file").click();
+  $("file").onchange = (e) => { loadedUrl = null; load([...e.target.files]); };
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); loadedUrl = null; load([...e.dataTransfer.files]); };
+
+  async function load(files) {
+    if (!files.length) return;
+    msg("Leyendo…", true);
+    try {
+      const by = (ext) => files.find((f) => f.name.toLowerCase().endsWith(ext));
+      let fc, used;
+      if (by(".zip")) {
+        used = [by(".zip")];
+        fc = await shp(await by(".zip").arrayBuffer());
+        // Varias capas en el zip: la primera que tenga polígonos.
+        if (Array.isArray(fc)) fc = fc.find((l) => l.features?.some((f) => /Polygon$/.test(f.geometry?.type ?? ""))) ?? fc[0];
+      } else if (by(".shp")) {
+        used = files.filter((f) => /\.(shp|shx|dbf|prj|cpg)$/i.test(f.name));
+        if (!by(".prj")) msg("Sin .prj: se asume que ya está en WGS84.");
+        const geoms = parseShp(await by(".shp").arrayBuffer(), by(".prj") ? await by(".prj").text() : undefined);
+        const props = by(".dbf") ? parseDbf(await by(".dbf").arrayBuffer(), by(".cpg") ? await by(".cpg").arrayBuffer() : undefined) : geoms.map(() => ({}));
+        fc = combine([geoms, props]);
+      } else if (by(".geojson") || by(".json")) {
+        used = [by(".geojson") || by(".json")];
+        fc = JSON.parse(await (by(".geojson") || by(".json")).text());
+      } else {
+        throw new Error("No encontré un .zip, .shp o .geojson.");
+      }
+      const all = fc.features ?? [];
+      const polys = all.filter((f) => f.geometry && (f.geometry.type === "Polygon" || f.geometry.type === "MultiPolygon"));
+      if (!polys.length) {
+        const types = [...new Set(all.map((f) => f.geometry?.type ?? "sin geometría"))];
+        throw new Error(`La capa no tiene polígonos (${all.length} elementos${types.length ? `: ${types.join(", ")}` : ""}).`);
+      }
+      input = { type: "FeatureCollection", features: polys };
+      inputJsonBytes = bytes(JSON.stringify(input));
+      inputName = (by(".shp") ?? used[0]).name;
+      const exts = [...new Set(used.map((f) => "." + f.name.split(".").pop().toLowerCase()))].join(" + ");
+      $("sFile").textContent = `${size(used.reduce((a, f) => a + f.size, 0))} (${exts})`;
+      $("sJsonBefore").textContent = size(inputJsonBytes);
+      setupColorBy();
+      const skipped = all.length - polys.length;
+      msg(`${files.map((f) => f.name).join(", ")}: ${polys.length} polígonos${skipped ? ` (${skipped} sin geometría poligonal, ignorados)` : ""}.`, true);
+      drawOriginal();
+      if (view) map.setView([view[0], view[1]], view[2]);
+      else map.fitBounds(origLayer.getBounds());
+      view = null;
+      usePixel(estimatePixel(input), !keepScale);
+      keepScale = false;
+      run();
+    } catch (e) {
+      console.error(e);
+      msg("Error: " + (e.message ?? e));
+    }
+  }
+
+  function setupColorBy() {
+    const keys = Object.keys(input.features[0]?.properties ?? {});
+    const sel = $("colorBy");
+    sel.innerHTML = '<option value="">(cada polígono)</option>' + keys.map((k) => `<option>${k}</option>`).join("");
+    // La primera columna con pocas clases distintas.
+    const guess = keys.find((k) => new Set(input.features.map((f) => f.properties[k])).size <= 20);
+    sel.value = guess ?? "";
+    buildColors();
+  }
+
+  function buildColors() {
+    const k = $("colorBy").value;
+    colors = new Map();
+    const values = input.features.map((f, i) => (k ? f.properties[k] : i));
+    const uniq = [...new Set(values)];
+    const numeric = uniq.every((v) => typeof v === "number");
+    if (numeric) uniq.sort((a, b) => a - b);
+    uniq.forEach((v, i) => colors.set(v, PALETTE[i % PALETTE.length]));
+  }
+  const colorOf = (f, i) => colors.get($("colorBy").value ? f.properties[$("colorBy").value] : i) ?? "#888";
+
+  // ---- Tamaño del píxel ----
+  // En una capa que sale de un raster los lados miden un píxel o varios: el
+  // largo más común es el píxel. Si la mayoría de los lados no son múltiplos
+  // de ese largo, la capa no parece de un raster y no se estima nada.
+  function estimatePixel(fc) {
+    const k = 111319.49, lengths = [];
+    for (const f of fc.features) {
+      const g = f.geometry;
+      const rings = g.type === "Polygon" ? g.coordinates : g.coordinates.flat();
+      for (const r of rings) {
+        const c = Math.cos((r[0][1] * Math.PI) / 180);
+        for (let i = 0; i < r.length - 1; i++) {
+          const d = Math.hypot((r[i + 1][0] - r[i][0]) * k * c, (r[i + 1][1] - r[i][1]) * k);
+          if (d > 0.05) lengths.push(d);
+        }
+      }
+    }
+    if (lengths.length < 50) return null;
+    const bins = new Map();
+    for (const d of lengths) {
+      const key = d.toPrecision(2);
+      bins.set(key, (bins.get(key) ?? []).concat(d));
+    }
+    const best = [...bins.values()].reduce((a, b) => (b.length > a.length ? b : a));
+    const pixel = best.reduce((a, b) => a + b, 0) / best.length;
+    const multiples = lengths.filter((d) => {
+      const n = Math.round(d / pixel);
+      return n >= 1 && Math.abs(d / pixel - n) < 0.04 * n;
+    }).length;
+    return multiples / lengths.length > 0.7 ? Number(pixel.toPrecision(2)) : null;
+  }
+
+  let pixel = null;
+  // Escala recomendada: con píxeles grandes (5 m o más, como Sentinel-2) un
+  // píxel alcanza; con píxeles chicos los escalones abarcan varios píxeles
+  // y hacen falta tres para que no se noten.
+  const LARGE_PIXEL_M = 5;
+  const recommended = (p) => (p >= LARGE_PIXEL_M ? p : 3 * p);
+  function usePixel(p, setScale) {
+    pixel = p;
+    if (p == null) {
+      $("pixelHint").textContent = "No parece una capa de píxeles. Recomendado: el píxel del raster si es de 5 m o más, 3 píxeles si es más chico.";
+      return;
+    }
+    const fmt = (v) => num(v, v < 1 ? 2 : v < 10 ? 1 : 0);
+    const r = recommended(p);
+    const why = p >= LARGE_PIXEL_M ? "1 píxel (píxeles de 5 m o más)" : "3 píxeles (píxeles de menos de 5 m)";
+    $("pixelHint").innerHTML = `Píxel estimado: ${fmt(p)} m. Recomendado: ${why}, más para formas más redondas. <button class="link" id="usePixel">Usar ${fmt(r)} m</button>`;
+    $("usePixel").onclick = () => { setScaleValue(r); run(); };
+    $("scaleRange").max = Math.max(60, Math.ceil(r * 4));
+    $("scaleRange").step = p < 2 ? 0.1 : 0.5;
+    if (setScale) setScaleValue(r);
+  }
+  function setScaleValue(v) {
+    $("scale").value = v;
+    $("scaleRange").value = v;
+  }
+
+  // ---- Cálculo ----
+  const vertexCount = (g) => (!g ? 0 : g.type === "Polygon" ? g.coordinates.flat().length : g.coordinates.flat(2).length);
+  const total = (fc) => fc.features.reduce((a, f) => a + vertexCount(f.geometry), 0);
+
+  function ringAreaM2(r) {
+    const lat0 = (r[0][1] * Math.PI) / 180, k = 111319.49;
+    let s = 0;
+    for (let i = 0; i < r.length - 1; i++) s += r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1];
+    return Math.abs(s / 2) * k * k * Math.cos(lat0);
+  }
+  const polyArea = (p) => p.reduce((a, r, i) => a + (i ? -1 : 1) * ringAreaM2(r), 0);
+  const areaM2 = (fc) => fc.features.reduce((a, f) => {
+    const g = f.geometry;
+    if (!g) return a;
+    return a + (g.type === "Polygon" ? polyArea(g.coordinates) : g.coordinates.reduce((b, p) => b + polyArea(p), 0));
+  }, 0);
+
+  let pending = false;
+  function run() {
+    if (!input || pending) return;
+    pending = true;
+    setTimeout(() => {
+      pending = false;
+      const scale = Number($("scale").value) || 0;
+      const mode = $("mode").value;
+      const reduceVertices = mode === "simplify" ? true : $("reduce").checked;
+      try {
+        const t = performance.now();
+        const smoothOutline = $("outline").checked;
+        const pinCorners = $("pinCorners").checked;
+        const { data, swappedAreaM2 } = smoothWithStats(input, { scale, mode, reduceVertices, smoothOutline, pinCorners });
+        const ms = performance.now() - t;
+        result = data;
+        resultJson = JSON.stringify(rounded(data, $("decimals").value));
+        const outBytes = bytes(resultJson);
+        const before = total(input), after = total(data);
+        const area = areaM2(input);
+        $("sFeat").textContent = num(input.features.length);
+        $("sBefore").textContent = num(before);
+        $("sAfter").textContent = `${num(after)} (${before ? Math.round((after / before) * 100) : 0}%)`;
+        $("sSwap").textContent = `${num(swappedAreaM2 / 1e4, 3)} ha (${num(area ? (swappedAreaM2 / area) * 100 : 0, 2)}%)`;
+        $("sTime").textContent = `${num(ms)} ms`;
+        $("sJsonAfter").textContent = `${size(outBytes)} (${inputJsonBytes ? Math.round((outBytes / inputJsonBytes) * 100) : 0}%)`;
+        $("download").disabled = false;
+        drawResult();
+        showCode();
+        saveState();
+      } catch (e) {
+        console.error(e);
+        msg("Error: " + (e.message ?? e));
+      }
+    }, 0);
+  }
+
+  // ---- Dibujo ----
+  function drawOriginal() {
+    if (origLayer) map.removeLayer(origLayer);
+    origLayer = L.geoJSON(input, { renderer, interactive: false, style: { color: "#111", weight: 1, dashArray: "3 3", fill: false } });
+    if ($("showOrig").checked) origLayer.addTo(map);
+  }
+
+  function drawResult() {
+    if (resultLayer) map.removeLayer(resultLayer);
+    if (vertLayer) map.removeLayer(vertLayer);
+    const fill = $("showFill").checked;
+    let i = 0;
+    const idx = new Map(result.features.map((f, j) => [f, j]));
+    resultLayer = L.geoJSON(result, {
+      renderer,
+      style: (f) => ({ color: fill ? "#fff" : "#2e9b4e", weight: fill ? 1 : 2, fillColor: colorOf(f, idx.get(f)), fillOpacity: fill ? 0.55 : 0 }),
+      onEachFeature: (f, layer) => {
+        const p = f.properties ?? {};
+        const rows = Object.entries(p).slice(0, 12).map(([k, v]) => `<b>${k}</b>: ${v}`).join("<br>");
+        layer.bindPopup(`${rows || "(sin atributos)"}<br><b>vértices</b>: ${vertexCount(f.geometry)}`);
+      },
+    }).addTo(map);
+    if (origLayer && $("showOrig").checked) origLayer.bringToFront();
+    if ($("showVerts").checked) {
+      const pts = [];
+      for (const f of result.features) {
+        const g = f.geometry;
+        if (!g) continue;
+        const rings = g.type === "Polygon" ? g.coordinates : g.coordinates.flat();
+        for (const r of rings) for (const [x, y] of r) pts.push([y, x]);
+      }
+      const MAX = 60000;
+      if (pts.length > MAX) msg(`Muestro ${num(MAX)} de ${num(pts.length)} vértices.`, true);
+      vertLayer = L.layerGroup(pts.slice(0, MAX).map((p) => L.circleMarker(p, { renderer, radius: 2, weight: 0, fillColor: "#111", fillOpacity: 0.9, interactive: false }))).addTo(map);
+    }
+  }
+
+  // ---- Código de ejemplo ----
+  let lang = "py";
+  function options() {
+    const mode = $("mode").value;
+    return {
+      scale: Number($("scale").value) || 0,
+      mode,
+      reduce: mode === "smooth" && $("reduce").checked,
+      outline: $("outline").checked,
+      pin: $("pinCorners").checked,
+      decimals: $("decimals").value,
+    };
+  }
+  function pythonCode(o) {
+    const args = [`scale=${o.scale}`];
+    if (o.mode !== "smooth") args.push(`mode="${o.mode}"`);
+    if (o.reduce) args.push("reduce_vertices=True");
+    if (o.outline) args.push("smooth_outline=True");
+    if (o.pin) args.push("pin_corners=True");
+    const out = inputName.replace(/\.[^.]+$/, "") + "_suavizado.geojson";
+    const precision = o.decimals ? `, COORDINATE_PRECISION=${o.decimals}` : "";
+    return [
+      "# pip install geoagro-smooth geopandas",
+      "import geopandas as gpd",
+      "import geoagro_smooth",
+      "",
+      `zones = gpd.read_file("${inputName}").to_crs(4326)`,
+      `smoothed = geoagro_smooth.smooth(zones, ${args.join(", ")})`,
+      `smoothed.to_file("${out}", driver="GeoJSON"${precision})`,
+    ].join("\n");
+  }
+  function jsCode(o) {
+    const opts = [`scale: ${o.scale}`];
+    if (o.mode !== "smooth") opts.push(`mode: "${o.mode}"`);
+    if (o.reduce) opts.push("reduceVertices: true");
+    if (o.outline) opts.push("smoothOutline: true");
+    if (o.pin) opts.push("pinCorners: true");
+    const out = inputName.replace(/\.[^.]+$/, "") + "_suavizado.geojson";
+    const shapefile = /\.(zip|shp)$/i.test(inputName);
+    const file = shapefile ? inputName.replace(/\.shp$/i, ".zip") : inputName;
+    const lines = [
+      `// npm install geoagro-smooth${shapefile ? " shpjs" : ""}`,
+      'import { readFile, writeFile } from "node:fs/promises";',
+      'import { ready, smooth } from "geoagro-smooth";',
+    ];
+    if (shapefile) lines.push('import shp from "shpjs";');
+    lines.push("", "await ready;");
+    lines.push(shapefile
+      ? `const zones = await shp(await readFile("${file}")); // el shape en un .zip, con su .prj`
+      : `const zones = JSON.parse(await readFile("${file}", "utf8")); // GeoJSON en WGS84`);
+    lines.push(`const smoothed = smooth(zones, { ${opts.join(", ")} });`);
+    if (o.decimals) {
+      const k = `1e${o.decimals}`;
+      lines.push(
+        `const round = (c) => (typeof c[0] === "number" ? c.map((v) => Math.round(v * ${k}) / ${k}) : c.map(round));`,
+        "for (const f of smoothed.features) if (f.geometry) f.geometry.coordinates = round(f.geometry.coordinates);",
+      );
+    }
+    lines.push(`await writeFile("${out}", JSON.stringify(smoothed));`);
+    return lines.join("\n");
+  }
+  function showCode() {
+    const o = options();
+    $("code").textContent = lang === "py" ? pythonCode(o) : jsCode(o);
+  }
+  $("tabPy").onclick = () => { lang = "py"; $("tabPy").className = "on"; $("tabJs").className = ""; showCode(); };
+  $("tabJs").onclick = () => { lang = "js"; $("tabJs").className = "on"; $("tabPy").className = ""; showCode(); };
+  $("copy").onclick = async () => {
+    await navigator.clipboard.writeText($("code").textContent);
+    $("copy").textContent = "Copiado";
+    setTimeout(() => ($("copy").textContent = "Copiar"), 1200);
+  };
+
+  // ---- Configuración en la URL, para compartirla o volver a ella ----
+  const params = new URLSearchParams(location.search);
+  let keepScale = params.has("scale");
+  if (params.has("scale")) setScaleValue(params.get("scale"));
+  if (params.has("mode")) $("mode").value = params.get("mode");
+  if (params.has("reduce")) $("reduce").checked = params.get("reduce") === "1";
+  if (params.has("outline")) $("outline").checked = params.get("outline") === "1";
+  if (params.has("pin")) $("pinCorners").checked = params.get("pin") === "1";
+  if (params.has("decimals")) $("decimals").value = params.get("decimals");
+  if (params.has("verts")) $("showVerts").checked = params.get("verts") === "1";
+  // view=lat,lng,zoom: dónde mirar al abrir la capa.
+  let view = params.get("view")?.split(",").map(Number);
+  if (view?.length !== 3 || view.some(Number.isNaN)) view = null;
+  let loadedUrl = null;  // capa abierta con ?url=, que se puede compartir
+  function saveState() {
+    const o = options();
+    const q = new URLSearchParams();
+    if (loadedUrl) q.set("url", loadedUrl);
+    q.set("scale", o.scale);
+    if (o.mode !== "smooth") q.set("mode", o.mode);
+    if (o.reduce) q.set("reduce", "1");
+    if (o.outline) q.set("outline", "1");
+    if (o.pin) q.set("pin", "1");
+    if (o.decimals) q.set("decimals", o.decimals);
+    if (loadedUrl) {
+      const c = map.getCenter();
+      q.set("view", `${c.lat.toFixed(5)},${c.lng.toFixed(5)},${map.getZoom()}`);
+    }
+    history.replaceState(null, "", `?${q}`);
+  }
+  map.on("moveend", () => input && saveState());
+
+  // ---- Controles ----
+  $("scaleRange").oninput = () => { $("scale").value = $("scaleRange").value; run(); };
+  $("scale").oninput = () => { $("scaleRange").value = $("scale").value; run(); };
+  function syncReduce() {
+    const simplify = $("mode").value === "simplify";
+    $("reduce").disabled = simplify;
+    $("reduceHint").textContent = simplify
+      ? "simplify siempre reduce vértices."
+      : $("reduce").checked
+        ? "Se sacan los vértices que la curva no necesita."
+        : "Cada borde compartido queda con al menos los vértices que tenía.";
+  }
+  function syncOutline() {
+    const on = $("outline").checked;
+    $("outlineHint").textContent = on
+      ? "También se rehacen el contorno de la capa y los huecos sin datos."
+      : "El contorno de la capa y los huecos sin datos quedan exactamente como estaban.";
+    $("sSwapLabel").textContent = on ? "Superficie que cambia de clase o de contorno" : "Superficie que cambia de clase";
+  }
+  $("outline").onchange = () => { syncOutline(); run(); };
+  function syncPin() {
+    $("pinHint").textContent = $("pinCorners").checked
+      ? "Los píxeles unidos por una esquina quedan colgados de ese punto."
+      : "Los píxeles unidos por una esquina se separan al suavizar.";
+  }
+  $("pinCorners").onchange = () => { syncPin(); run(); };
+  $("mode").onchange = () => { syncReduce(); run(); };
+  $("reduce").onchange = () => { syncReduce(); run(); };
+  $("decimals").onchange = () => run();
+  $("colorBy").onchange = () => { buildColors(); if (result) drawResult(); };
+  $("showFill").onchange = $("showVerts").onchange = () => result && drawResult();
+  $("showOrig").onchange = () => {
+    if (!origLayer) return;
+    if ($("showOrig").checked) origLayer.addTo(map).bringToFront();
+    else map.removeLayer(origLayer);
+  };
+  $("download").onclick = () => {
+    const blob = new Blob([resultJson], { type: "application/geo+json" });
+    const a = Object.assign(document.createElement("a"), {
+      href: URL.createObjectURL(blob),
+      download: `suavizado_${$("mode").value}_${$("scale").value}m${$("reduce").checked && $("mode").value === "smooth" ? "_reducido" : ""}${$("outline").checked ? "_contorno" : ""}${$("pinCorners").checked ? "_esquinas" : ""}${$("decimals").value ? `_${$("decimals").value}dec` : ""}.geojson`,
+    });
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  syncReduce();
+  syncOutline();
+  syncPin();
+
+  msg("Cargando el motor…", true);
+  await ready;
+  msg("Listo. Cargá una capa (en cualquier proyección si trae .prj).", true);
+  // ?url=capa.geojson (o .zip, o capa.shp,capa.dbf,capa.prj) para abrir
+  // una capa servida junto a la página o en otro sitio que lo permita.
+  async function loadUrl(url) {
+    try {
+      const files = await Promise.all(
+        url.split(",").map(async (u) => {
+          const r = await fetch(u);
+          if (!r.ok) throw new Error(`${u}: ${r.status} ${r.statusText}`);
+          return new File([await r.blob()], u.split("/").pop().split("?")[0]);
+        }),
+      );
+      loadedUrl = url;
+      await load(files);
+    } catch (e) {
+      msg("Error: " + (e.message ?? e));
+    }
+  }
+  $("sample").onclick = () => loadUrl("sample.geojson");
+  if (params.get("url")) loadUrl(params.get("url"));
+</script>
+</body>
+</html>

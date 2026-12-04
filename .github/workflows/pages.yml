@@ -1,0 +1,52 @@
+# Publishes the test bench (js/demo) on GitHub Pages, built from this
+# commit, so it can be tried without installing anything:
+# https://geoagrobytek.github.io/geoagro-smooth/
+# Needs Settings → Pages → Source: "GitHub Actions".
+name: Test bench
+
+on:
+  push:
+    branches: [main]
+    paths: [core/**, js/**, .github/workflows/pages.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo install wasm-pack --locked
+      - working-directory: js
+        run: npm run build
+      - name: Assemble the site
+        run: |
+          mkdir -p _site/pkg-web
+          cp -r js/demo js/lib _site/
+          cp js/pkg-web/geoagro_smooth_js* _site/pkg-web/
+          echo '<meta http-equiv="refresh" content="0; url=demo/">' > _site/index.html
+      - uses: actions/upload-pages-artifact@v3
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}demo/
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

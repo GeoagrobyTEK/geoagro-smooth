@@ -46,6 +46,76 @@ pub(crate) fn point_in_ring(p: (f64, f64), ring: &[(f64, f64)]) -> bool {
     inside
 }
 
+/// ¿`ring` está adentro de `other`? Se prueba con un vértice de `ring` que no
+/// esté sobre el borde de `other` (en un raster los anillos se tocan en
+/// vértices); si no hay ninguno, con el medio de un lado.
+fn ring_inside(ring: &[(f64, f64)], other: &[(f64, f64)]) -> bool {
+    let on_border = |p: (f64, f64)| {
+        let n = other.len();
+        (0..n).any(|i| {
+            let (a, b) = (other[i], other[(i + 1) % n]);
+            p == a || (orientation(a, b, p).abs() <= 1e-18 && on_segment(a, b, p))
+        })
+    };
+    let n = ring.len();
+    let mids = (0..n).map(|i| ((ring[i].0 + ring[(i + 1) % n].0) / 2.0, (ring[i].1 + ring[(i + 1) % n].1) / 2.0));
+    ring.iter().copied().chain(mids).find(|&p| !on_border(p)).is_some_and(|p| point_in_ring(p, other))
+}
+
+/// Rearma los polígonos de una zona cuando algún hueco no está adentro del
+/// anillo exterior que le tocó (shpjs, por ejemplo, a veces le asigna el
+/// hueco de una isla al polígono de afuera). Cada anillo pasa a ser hueco
+/// del anillo más chico que lo contiene si ese es un exterior, o un
+/// polígono nuevo si no. `None` si la zona ya está bien armada.
+pub(crate) fn renest(polys: &[Polygon]) -> Option<Vec<Polygon>> {
+    // Mal puesto: afuera de su exterior, o adentro de otro hueco del mismo
+    // polígono (el hueco de una isla que está en ese otro hueco).
+    let misplaced = polys.iter().any(|p| {
+        p.holes.iter().enumerate().any(|(i, h)| {
+            !ring_inside(h, &p.outer) || p.holes.iter().enumerate().any(|(j, o)| i != j && ring_inside(h, o))
+        })
+    });
+    if !misplaced {
+        return None;
+    }
+    let rings: Vec<&Ring> = polys.iter().flat_map(|p| std::iter::once(&p.outer).chain(&p.holes)).collect();
+    let bbox = |r: &Ring| {
+        r.iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |b, &(x, y)| {
+            (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+        })
+    };
+    let boxes: Vec<_> = rings.iter().map(|r| bbox(r)).collect();
+    let areas: Vec<f64> = rings.iter().map(|r| ring_area_m2(r)).collect();
+    let mut order: Vec<usize> = (0..rings.len()).collect();
+    order.sort_by(|&a, &b| areas[b].total_cmp(&areas[a]));
+    // Para cada anillo: el polígono nuevo que arma (si es exterior) o al que
+    // va como hueco.
+    let mut slot: Vec<Option<usize>> = vec![None; rings.len()];
+    let mut is_outer = vec![false; rings.len()];
+    let mut out: Vec<Polygon> = Vec::new();
+    for (k, &i) in order.iter().enumerate() {
+        let b = boxes[i];
+        // El contenedor más chico: el último de los más grandes que lo contiene.
+        let parent = order[..k].iter().rev().copied().find(|&j| {
+            let c = boxes[j];
+            c.0 <= b.0 && c.1 <= b.1 && c.2 >= b.2 && c.3 >= b.3 && ring_inside(rings[i], rings[j])
+        });
+        match parent {
+            Some(j) if is_outer[j] => {
+                let pi = slot[j].expect("cada exterior arma un polígono");
+                out[pi].holes.push(rings[i].clone());
+                slot[i] = Some(pi);
+            }
+            _ => {
+                is_outer[i] = true;
+                slot[i] = Some(out.len());
+                out.push(Polygon { outer: rings[i].clone(), holes: vec![] });
+            }
+        }
+    }
+    Some(out)
+}
+
 const EARTH_RADIUS: f64 = 6_378_137.0;
 
 /// Área de un anillo en m² sobre la esfera (la fórmula que usan Turf y

@@ -37,9 +37,15 @@ struct Edge {
 }
 
 impl Edge {
-    /// Solo los bordes entre dos zonas: el contorno de la capa no se toca.
+    /// Los bordes entre dos zonas: los que se suavizan siempre.
     fn shared(&self) -> bool {
         self.users.len() == 2 && self.users[0] != self.users[1]
+    }
+
+    /// Los bordes de una sola zona: el contorno de la capa y los huecos sin
+    /// dosis. Se suavizan solo si se pide.
+    fn outline(&self) -> bool {
+        self.users.len() == 1
     }
 }
 
@@ -65,7 +71,9 @@ struct Topology {
 }
 
 impl Topology {
-    fn build(features: &[&[Polygon]]) -> Topology {
+    /// `pin_corners`: dejar fijos también los vértices donde los anillos
+    /// solo se tocan (ver más abajo).
+    fn build(features: &[&[Polygon]], pin_corners: bool) -> Topology {
         let mut index: HashMap<(i64, i64), usize> = HashMap::new();
         let mut pts: Vec<(f64, f64)> = Vec::new();
         let mut rings: Vec<RingTopo> = Vec::new();
@@ -123,6 +131,9 @@ impl Topology {
             degree[b] += 1;
         }
         let mut is_node: Vec<bool> = degree.iter().map(|&d| d != 2).collect();
+        if !pin_corners {
+            release_corner_touches(&seqs, &degree, &mut is_node);
+        }
         for seq in &seqs {
             let n = seq.len();
             for i in 0..n {
@@ -358,6 +369,48 @@ impl Topology {
             }
         }
         out
+    }
+}
+
+/// Suelta los vértices donde los anillos solo se tocan: dos píxeles unidos
+/// por una esquina, o un hueco que toca el borde de su polígono. Ahí no se
+/// junta nada que haya que mantener: si quedaran fijos, cada parte se
+/// redondearía colgada de ese punto (un "chupetín"). Sueltos, cada borde
+/// pasa de largo y las partes se separan un poco al suavizar.
+///
+/// Un vértice se suelta si cada anillo pasa por él una sola vez y todos los
+/// que usan un mismo lado lo siguen por el mismo lado de salida: así los
+/// bordes quedan bien definidos sin cortarlos ahí. Donde se juntan zonas
+/// distintas (una T, cuatro zonas en cruz) los anillos doblan para lados
+/// distintos y el vértice queda fijo.
+fn release_corner_touches(seqs: &[Vec<usize>], degree: &[u32], is_node: &mut [bool]) {
+    let undirected = |a: usize, b: usize| (a.min(b), a.max(b));
+    let mut partner: HashMap<(usize, (usize, usize)), (usize, usize)> = HashMap::new();
+    let mut keep = vec![false; is_node.len()];
+    for seq in seqs {
+        let n = seq.len();
+        let mut seen: HashSet<usize> = HashSet::new();
+        for i in 0..n {
+            let (prev, v, next) = (seq[(i + n - 1) % n], seq[i], seq[(i + 1) % n]);
+            if !is_node[v] || keep[v] {
+                continue;
+            }
+            let (a, b) = (undirected(prev, v), undirected(v, next));
+            if !seen.insert(v) || a == b {
+                keep[v] = true;
+                continue;
+            }
+            for (s, t) in [(a, b), (b, a)] {
+                if *partner.entry((v, s)).or_insert(t) != t {
+                    keep[v] = true;
+                }
+            }
+        }
+    }
+    for v in 0..is_node.len() {
+        if is_node[v] && !keep[v] && degree[v] >= 4 && degree[v].is_multiple_of(2) {
+            is_node[v] = false;
+        }
     }
 }
 
@@ -626,17 +679,31 @@ const FINAL_SIMPLIFY_FACTOR: f64 = 0.1;
 /// ... pero nunca menos que esto: a escala chica, los puntos del remuestreo
 /// dejarían más vértices que el original.
 const FINAL_SIMPLIFY_MIN_M: f64 = 0.25;
+/// Sin reducir vértices, la spline se arma con esto × los vértices del
+/// borde antes de repartirlos, para que sigan la curva y no sus cuerdas.
+const DENSIFY_OVERSAMPLE: usize = 4;
+
+/// Largo de la línea (en una cerrada, con el tramo que vuelve al inicio).
+fn length(line: &[(f64, f64)], closed: bool) -> f64 {
+    let back = if closed { line.last().copied().zip(line.first().copied()) } else { None };
+    line.windows(2).map(|w| (w[0], w[1])).chain(back).map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).sum()
+}
 
 /// Puntos cada `h` metros a lo largo de la línea (en una abierta, los
 /// extremos quedan).
 fn resample(line: &[(f64, f64)], closed: bool, h: f64) -> Vec<(f64, f64)> {
+    let count = ((length(line, closed) / h).round() as usize).max(if closed { 8 } else { 2 });
+    resample_n(line, closed, count)
+}
+
+/// La línea partida en `count` tramos iguales: `count` puntos en una
+/// cerrada, `count + 1` (con los dos extremos) en una abierta.
+fn resample_n(line: &[(f64, f64)], closed: bool, count: usize) -> Vec<(f64, f64)> {
     let mut pts = line.to_vec();
     if closed {
         pts.push(line[0]);
     }
-    let total: f64 = pts.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum();
-    let count = ((total / h).round() as usize).max(if closed { 8 } else { 2 });
-    let step = total / count as f64;
+    let step = length(line, closed) / count as f64;
     let mut out = Vec::with_capacity(count + 1);
     let (mut seg, mut seg_start) = (0usize, 0.0f64);
     for k in 0..count {
@@ -684,10 +751,48 @@ fn taubin(line: &[(f64, f64)], closed: bool, pairs: usize) -> Vec<(f64, f64)> {
     cur
 }
 
+/// Spline de Catmull-Rom por los puntos de la línea, con `k` puntos por
+/// tramo: pasa por todos ellos y redondea entre uno y otro.
+fn catmull_rom(line: &[(f64, f64)], closed: bool, k: usize) -> Vec<(f64, f64)> {
+    let n = line.len() as isize;
+    let at = |i: isize| -> (f64, f64) {
+        if closed {
+            line[i.rem_euclid(n) as usize]
+        } else if i < 0 {
+            let (a, b) = (line[0], line[1]);
+            (2.0 * a.0 - b.0, 2.0 * a.1 - b.1)
+        } else if i >= n {
+            let (a, b) = (line[n as usize - 1], line[n as usize - 2]);
+            (2.0 * a.0 - b.0, 2.0 * a.1 - b.1)
+        } else {
+            line[i as usize]
+        }
+    };
+    let spans = if closed { n } else { n - 1 };
+    let mut out = Vec::with_capacity(spans as usize * k + 1);
+    for s in 0..spans {
+        let (p0, p1, p2, p3) = (at(s - 1), at(s), at(s + 1), at(s + 2));
+        for j in 0..k {
+            let t = j as f64 / k as f64;
+            let (t2, t3) = (t * t, t * t * t);
+            let c = |a: f64, b: f64, c: f64, d: f64| {
+                0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * t3)
+            };
+            out.push((c(p0.0, p1.0, p2.0, p3.0), c(p0.1, p1.1, p2.1, p3.1)));
+        }
+    }
+    if !closed {
+        out.extend(line.last());
+    }
+    out
+}
+
 /// La curva suave de un borde a la escala `scale_m`. Los extremos (nodos
 /// donde se juntan tres zonas o el contorno) no se mueven; los vértices
-/// nuevos se agregan a `pts`.
-fn smooth_edge(pts: &mut Vec<(f64, f64)>, edge: &Edge, scale_m: f64) -> Vec<usize> {
+/// nuevos se agregan a `pts`. Con `reduce`, se sacan los vértices que no
+/// cambian la forma; sin él, el borde queda con al menos tantos vértices
+/// como tenía, repartidos a lo largo de la curva.
+fn smooth_edge(pts: &mut Vec<(f64, f64)>, edge: &Edge, scale_m: f64, reduce: bool) -> Vec<usize> {
     let n = edge.verts.len();
     if scale_m <= 0.0 || n <= 2 || (edge.closed && n <= 3) {
         return edge.verts.clone();
@@ -697,7 +802,16 @@ fn smooth_edge(pts: &mut Vec<(f64, f64)>, edge: &Edge, scale_m: f64) -> Vec<usiz
     let local: Vec<(f64, f64)> = edge.verts.iter().map(|&v| geom::to_local(origin, pts[v])).collect();
     let line = resample(&local, closed, (scale_m * RESAMPLE_FACTOR).max(MIN_RESAMPLE_M));
     let line = taubin(&line, closed, TAUBIN_PAIRS);
-    let line = dp_line(&line, closed, (scale_m * FINAL_SIMPLIFY_FACTOR).max(FINAL_SIMPLIFY_MIN_M));
+    let line = if reduce {
+        dp_line(&line, closed, (scale_m * FINAL_SIMPLIFY_FACTOR).max(FINAL_SIMPLIFY_MIN_M))
+    } else if line.len() < n {
+        // Quedaron menos puntos que en el original: una spline por la curva,
+        // partida en tantos tramos iguales como tenía el borde.
+        let k = (DENSIFY_OVERSAMPLE * n).div_ceil(line.len()).max(2);
+        resample_n(&catmull_rom(&line, closed, k), closed, if closed { n } else { n - 1 })
+    } else {
+        line
+    };
 
     let last = line.len() - 1;
     line.iter()
@@ -832,8 +946,12 @@ fn swapped_m2(orig: &[(f64, f64)], new: &[(f64, f64)], closed: bool) -> f64 {
 pub enum Reshape {
     /// Douglas-Peucker: menos vértices, bordes rectos.
     Simplify,
-    /// Taubin: bordes curvos, sin los escalones de los píxeles.
+    /// Taubin: bordes curvos, sin los escalones de los píxeles, con los
+    /// vértices justos para la curva.
     Smooth,
+    /// Como `Smooth`, pero cada borde queda con al menos tantos vértices
+    /// como tenía.
+    SmoothDense,
 }
 
 pub struct Reshaped {
@@ -845,20 +963,24 @@ pub struct Reshaped {
 
 /// Las zonas (polígonos de cada elemento, en el mismo orden) con los bordes
 /// entre zonas simplificados (o suavizados) a `tol_m` metros. Cada borde se
-/// rehace una sola vez y lo usan las dos zonas que lo comparten; el contorno
-/// del lote y los huecos sin dosis no se tocan.
-pub fn reshape_coverage(features: &[&[Polygon]], tol_m: f64, mode: Reshape) -> Reshaped {
+/// rehace una sola vez y lo usan las dos zonas que lo comparten. El contorno
+/// del lote y los huecos sin dosis se rehacen igual solo con `outline`; si
+/// no, quedan como estaban. Con `pin_corners`, los vértices donde los
+/// anillos solo se tocan quedan fijos, como los nodos.
+pub fn reshape_coverage(features: &[&[Polygon]], tol_m: f64, mode: Reshape, outline: bool, pin_corners: bool) -> Reshaped {
     let unchanged = || Reshaped { polygons: features.iter().map(|f| f.to_vec()).collect(), swapped_m2: 0.0 };
     if !(tol_m.is_finite() && tol_m > 0.0) {
         return unchanged();
     }
-    let topo = Topology::build(features);
+    let topo = Topology::build(features, pin_corners);
     let mut pts = topo.pts.clone();
     let redo = |pts: &mut Vec<(f64, f64)>, e: usize, t: f64| match mode {
         Reshape::Simplify => simplify_edge(pts, &topo.edges[e], t),
-        Reshape::Smooth => smooth_edge(pts, &topo.edges[e], t),
+        Reshape::Smooth => smooth_edge(pts, &topo.edges[e], t, true),
+        Reshape::SmoothDense => smooth_edge(pts, &topo.edges[e], t, false),
     };
-    let mut tol: Vec<f64> = topo.edges.iter().map(|e| if e.shared() { tol_m } else { 0.0 }).collect();
+    let movable = |e: &Edge| e.shared() || (outline && e.outline());
+    let mut tol: Vec<f64> = topo.edges.iter().map(|e| if movable(e) { tol_m } else { 0.0 }).collect();
     let mut simp: Vec<Vec<usize>> = (0..topo.edges.len()).map(|e| redo(&mut pts, e, tol[e])).collect();
     for _ in 0..MAX_ROUNDS {
         let bad = topo.conflicts(&pts, &simp, &tol);
@@ -890,7 +1012,7 @@ pub fn reshape_coverage(features: &[&[Polygon]], tol_m: f64, mode: Reshape) -> R
 
 #[cfg(test)]
 fn simplify_coverage(features: &[&[Polygon]], tol_m: f64) -> Vec<Vec<Polygon>> {
-    reshape_coverage(features, tol_m, Reshape::Simplify).polygons
+    reshape_coverage(features, tol_m, Reshape::Simplify, false, false).polygons
 }
 
 /// Diagnóstico de la topología de un mapa (solo para pruebas a mano).
@@ -898,7 +1020,7 @@ fn simplify_coverage(features: &[&[Polygon]], tol_m: f64) -> Vec<Vec<Polygon>> {
 #[allow(dead_code)] // para depurar capas a mano
 pub(crate) fn diagnose(features: &[&[Polygon]], tol_m: f64) -> String {
     use std::fmt::Write;
-    let topo = Topology::build(features);
+    let topo = Topology::build(features, false);
     let mut s = String::new();
     let len_m = |ids: &[usize], closed: bool| -> f64 {
         let o = topo.pts[ids[0]];
@@ -998,7 +1120,8 @@ pub(crate) fn diagnose(features: &[&[Polygon]], tol_m: f64) -> String {
         let mut pts = topo.pts.clone();
         let redo = |pts: &mut Vec<(f64, f64)>, e: usize, t: f64| match mode {
             Reshape::Simplify => simplify_edge(pts, &topo.edges[e], t),
-            Reshape::Smooth => smooth_edge(pts, &topo.edges[e], t),
+            Reshape::Smooth => smooth_edge(pts, &topo.edges[e], t, true),
+            Reshape::SmoothDense => smooth_edge(pts, &topo.edges[e], t, false),
         };
         let mut tol: Vec<f64> = topo.edges.iter().map(|e| if e.shared() { tol_m } else { 0.0 }).collect();
         let mut simp: Vec<Vec<usize>> = (0..topo.edges.len()).map(|e| redo(&mut pts, e, tol[e])).collect();
@@ -1118,7 +1241,7 @@ mod tests {
     fn smoothing_rounds_the_shared_border_and_neighbors_still_fit() {
         let (south, north) = two_zones();
         let input = [std::slice::from_ref(&south), std::slice::from_ref(&north)];
-        let out = reshape_coverage(&input, 2.0, Reshape::Smooth).polygons;
+        let out = reshape_coverage(&input, 2.0, Reshape::Smooth, false, false).polygons;
         let (s, n) = (&out[0][0], &out[1][0]);
         let key = |q: &(f64, f64)| ((q.0 * 1e9).round() as i64, (q.1 * 1e9).round() as i64);
         let mid = -38.0 + 0.0005;
@@ -1149,6 +1272,173 @@ mod tests {
     /// decimales (~1 cm): los vértices de la de abajo quedan a unos mm de
     /// los lados de la de arriba, sin ser vértices de ella.
     #[test]
+    fn smoothing_can_keep_the_vertices() {
+        let (south, north) = two_zones();
+        let input = [std::slice::from_ref(&south), std::slice::from_ref(&north)];
+        let key = |q: &(f64, f64)| ((q.0 * 1e9).round() as i64, (q.1 * 1e9).round() as i64);
+        let (mid, ym) = (-38.0 + 0.0005, -38.0 + 0.001);
+        // A escala chica el remuestreo ya deja más puntos; a escala grande
+        // los reparte la spline.
+        for scale in [2.0, 8.0, 20.0] {
+            let reduced = reshape_coverage(&input, scale, Reshape::Smooth, false, false).polygons;
+            let out = reshape_coverage(&input, scale, Reshape::SmoothDense, false, false);
+            let (s, n) = (&out.polygons[0][0], &out.polygons[1][0]);
+            assert!(n.vertex_count() >= north.vertex_count(), "{scale}: {} de {}", n.vertex_count(), north.vertex_count());
+            assert!(n.vertex_count() > reduced[1][0].vertex_count(), "{scale}");
+            // Sigue siendo un solo borde, compartido.
+            let border_s: HashSet<_> = s.outer.iter().filter(|q| q.1 > mid).map(key).collect();
+            let border_n: HashSet<_> = n.outer.iter().filter(|q| q.1 < -38.0 + 0.0015).map(key).collect();
+            assert_eq!(border_s, border_n, "{scale}");
+            // Por el medio de los escalones, como sin los vértices de más.
+            for q in n.outer.iter().filter(|q| q.1 < -38.0 + 0.0015) {
+                assert!(q.1 >= ym - 1e-9 && q.1 <= ym + STEP + 1e-9, "{scale}: {q:?}");
+            }
+            let before = area_ha(&[south.clone(), north.clone()]);
+            let after = area_ha(&[s.clone(), n.clone()]);
+            assert!((before - after).abs() < before * 1e-9, "{scale}: {before} -> {after}");
+            assert!(out.swapped_m2 < 200.0, "{scale}: {} m²", out.swapped_m2);
+            assert!(geom::is_simple(s) && geom::is_simple(n), "{scale}");
+        }
+    }
+
+    #[test]
+    fn the_outline_can_be_smoothed_too() {
+        let (south, north) = two_zones();
+        let input = [std::slice::from_ref(&south), std::slice::from_ref(&north)];
+        let key = |q: &(f64, f64)| ((q.0 * 1e9).round() as i64, (q.1 * 1e9).round() as i64);
+        for mode in [Reshape::Simplify, Reshape::Smooth, Reshape::SmoothDense] {
+            let kept = reshape_coverage(&input, 2.0, mode, false, false);
+            let out = reshape_coverage(&input, 2.0, mode, true, false);
+            let (s, n) = (&out.polygons[0][0], &out.polygons[1][0]);
+            // El contorno escalonado de abajo ya no está entero...
+            let bottom = stairs(-58.0, -38.0, 200);
+            let left = bottom.iter().filter(|p| s.outer.contains(p)).count();
+            assert!(left < bottom.len() / 2, "{mode:?}: quedan {left} de {}", bottom.len());
+            // ... pero pasa por el medio de los escalones (lejos de las
+            // esquinas, que se redondean).
+            let (xa, xb) = (-58.0 + 10.0 * STEP, -58.0 + 190.0 * STEP);
+            for q in s.outer.iter().filter(|q| q.1 < -38.0 + 0.0005 && q.0 > xa && q.0 < xb) {
+                assert!(q.1 >= -38.0 - 1e-9 && q.1 <= -38.0 + STEP + 1e-9, "{mode:?}: {q:?}");
+            }
+            // El borde compartido sigue siendo uno solo (sin los costados del
+            // lote, que ahora también pueden tener vértices nuevos).
+            let mid = -38.0 + 0.0005;
+            let inside = |q: &&(f64, f64)| q.0 > -58.0 + 1e-9 && q.0 < -58.0 + 200.0 * STEP - 1e-9;
+            let border_s: HashSet<_> = s.outer.iter().filter(|q| q.1 > mid).filter(inside).map(key).collect();
+            let border_n: HashSet<_> = n.outer.iter().filter(|q| q.1 < -38.0 + 0.0015).filter(inside).map(key).collect();
+            // (a esta escala la escalera queda casi recta: solo sin reducir
+            // vértices quedan muchos puntos)
+            assert!(mode != Reshape::SmoothDense || border_s.len() > 100, "{mode:?}: {}", border_s.len());
+            assert_eq!(border_s, border_n, "{mode:?}");
+            assert!(geom::is_simple(s) && geom::is_simple(n), "{mode:?}");
+            // El área del lote cambia poco (menos de medio escalón a lo largo
+            // del contorno) y se cuenta en la superficie que cambia.
+            let before = area_ha(&[south.clone(), north.clone()]) * 10_000.0;
+            let after = area_ha(&[s.clone(), n.clone()]) * 10_000.0;
+            assert!((before - after).abs() < 200.0, "{mode:?}: {before} -> {after}");
+            assert!(out.swapped_m2 > kept.swapped_m2, "{mode:?}");
+        }
+        // Una zona sola: sin contorno queda igual, con contorno se suaviza.
+        let alone = [std::slice::from_ref(&south)];
+        assert_eq!(reshape_coverage(&alone, 4.0, Reshape::Smooth, false, false).polygons[0][0], south);
+        let smooth = &reshape_coverage(&alone, 4.0, Reshape::Smooth, true, false).polygons[0][0];
+        assert!(smooth.vertex_count() < south.vertex_count() / 2, "{} de {}", smooth.vertex_count(), south.vertex_count());
+        assert!(geom::is_simple(smooth));
+    }
+
+    /// Un punto a `x`, `y` metros del origen de las pruebas.
+    fn at(x: f64, y: f64) -> (f64, f64) {
+        (-58.0 + x * STEP, -38.0 + y * STEP)
+    }
+
+    fn square(x: f64, y: f64, w: f64) -> Ring {
+        vec![at(x, y), at(x + w, y), at(x + w, y + w), at(x, y + w), at(x, y)]
+    }
+
+    /// ¿El vértice en `p` es el extremo de algún borde (un nodo fijo)?
+    fn is_pinned(topo: &Topology, p: (f64, f64)) -> bool {
+        let v = topo.pts.iter().position(|&q| q == p).expect("el vértice está");
+        topo.edges.iter().any(|e| !e.closed && (e.verts[0] == v || e.verts[e.verts.len() - 1] == v))
+    }
+
+    /// Una zona con un píxel aislado de otra zona que toca, por una esquina,
+    /// a una tercera: como sale de un raster con conectividad 4.
+    fn pixel_touching_by_a_corner() -> Vec<Polygon> {
+        let corner = square(0.0, 0.0, 50.0);
+        let pixel = square(50.0, 50.0, 10.0);
+        let around = Polygon {
+            outer: vec![at(50.0, 0.0), at(100.0, 0.0), at(100.0, 100.0), at(0.0, 100.0), at(0.0, 50.0), at(50.0, 50.0), at(50.0, 0.0)],
+            holes: vec![pixel.iter().rev().copied().collect()],
+        };
+        vec![Polygon { outer: corner, holes: vec![] }, around, Polygon { outer: pixel, holes: vec![] }]
+    }
+
+    #[test]
+    fn corner_touches_are_released_but_real_junctions_stay() {
+        let v = at(50.0, 50.0);
+        // Dos polígonos que se tocan solo por una esquina.
+        let a = Polygon { outer: square(0.0, 0.0, 50.0), holes: vec![] };
+        let b = Polygon { outer: square(50.0, 50.0, 50.0), holes: vec![] };
+        let two = [std::slice::from_ref(&a), std::slice::from_ref(&b)];
+        assert!(!is_pinned(&Topology::build(&two, false), v));
+        assert!(is_pinned(&Topology::build(&two, true), v));
+        // Un píxel aislado que toca a otra zona por una esquina.
+        let polys = pixel_touching_by_a_corner();
+        let input: Vec<&[Polygon]> = polys.iter().map(std::slice::from_ref).collect();
+        assert!(!is_pinned(&Topology::build(&input, false), v));
+        assert!(is_pinned(&Topology::build(&input, true), v));
+        // Cuatro zonas distintas en cruz: es un nodo de verdad.
+        let quads: Vec<Polygon> = [(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (0.0, 50.0)]
+            .iter()
+            .map(|&(x, y)| Polygon { outer: square(x, y, 50.0), holes: vec![] })
+            .collect();
+        let input: Vec<&[Polygon]> = quads.iter().map(std::slice::from_ref).collect();
+        assert!(is_pinned(&Topology::build(&input, false), v));
+        // Dos de una zona en diagonal y dos de otra: también (los anillos
+        // doblan para lados distintos).
+        let input = [&quads[0..1], &quads[1..2], &quads[2..3], &quads[3..4]];
+        let diag = [vec![quads[0].clone(), quads[2].clone()], vec![quads[1].clone(), quads[3].clone()]];
+        let diag: Vec<&[Polygon]> = diag.iter().map(Vec::as_slice).collect();
+        assert!(is_pinned(&Topology::build(&diag, false), v));
+        assert!(is_pinned(&Topology::build(&input, false), v));
+    }
+
+    #[test]
+    fn a_pixel_touching_by_a_corner_does_not_hang_from_it() {
+        let polys = pixel_touching_by_a_corner();
+        let input: Vec<&[Polygon]> = polys.iter().map(std::slice::from_ref).collect();
+        let v = at(50.0, 50.0);
+        for mode in [Reshape::Smooth, Reshape::SmoothDense, Reshape::Simplify] {
+            let pinned = reshape_coverage(&input, 8.0, mode, false, true).polygons;
+            let out = reshape_coverage(&input, 8.0, mode, false, false).polygons;
+            if mode != Reshape::Simplify {
+                // Fijo, el píxel queda colgado de la esquina; suelto, no.
+                assert!(pinned[2][0].outer.contains(&v), "{mode:?}");
+                assert!(!out[2][0].outer.contains(&v), "{mode:?}");
+            }
+            // El píxel sigue siendo el hueco de la zona que lo rodea.
+            let key = |q: &(f64, f64)| ((q.0 * 1e9).round() as i64, (q.1 * 1e9).round() as i64);
+            let pixel: HashSet<_> = out[2][0].outer.iter().map(key).collect();
+            let hole: HashSet<_> = out[1][0].holes[0].iter().map(key).collect();
+            assert_eq!(pixel, hole, "{mode:?}");
+            // Sin huecos ni superposiciones, y todo válido.
+            let before = area_ha(&polys);
+            let after = area_ha(&out.concat());
+            assert!((before - after).abs() < before * 1e-9, "{mode:?}: {before} -> {after}");
+            if mode == Reshape::Simplify {
+                // Simplificar no achica un cuadrado: el hueco sigue tocando el
+                // borde en la esquina, como en la entrada.
+                assert_eq!(out[1][0], polys[1]);
+            } else {
+                // Suavizado, el hueco se separa del borde: nada se toca.
+                for p in out.iter().flatten() {
+                    assert!(geom::is_simple(p), "{mode:?}: {p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tee_junctions_with_rounded_coordinates_are_still_shared() {
         let round = |p: (f64, f64)| ((p.0 * 1e7).round() / 1e7, (p.1 * 1e7).round() / 1e7);
         let (x0, ym) = (-58.0, -38.0 + 0.001);
@@ -1171,7 +1461,7 @@ mod tests {
         north.extend([round((x1, -38.0 + 0.002)), round((x0, -38.0 + 0.002)), corners[0]]);
         let (south, north) = (Polygon { outer: south, holes: vec![] }, Polygon { outer: north, holes: vec![] });
         let input = [std::slice::from_ref(&south), std::slice::from_ref(&north)];
-        let out = reshape_coverage(&input, 8.0, Reshape::Smooth);
+        let out = reshape_coverage(&input, 8.0, Reshape::Smooth, false, false);
         let (s, n) = (&out.polygons[0][0], &out.polygons[1][0]);
         // El borde se suavizó entero y es el mismo de los dos lados.
         let key = |q: &(f64, f64)| ((q.0 * 1e9).round() as i64, (q.1 * 1e9).round() as i64);
@@ -1191,7 +1481,7 @@ mod tests {
         let d = 1e-7;
         let dot = Polygon { outer: vec![c, (c.0 + d, c.1), (c.0 + d, c.1 + d), (c.0, c.1 + d), c], holes: vec![] };
         let input = [std::slice::from_ref(&south), std::slice::from_ref(&north), std::slice::from_ref(&dot)];
-        let out = reshape_coverage(&input, 2.0, Reshape::Smooth).polygons;
+        let out = reshape_coverage(&input, 2.0, Reshape::Smooth, false, false).polygons;
         // El puntito queda tal cual (la zona no se queda sin polígonos), pero
         // las vecinas se suavizan igual.
         assert!(out[1][0].vertex_count() < 40, "{} vértices", out[1][0].vertex_count());
@@ -1200,7 +1490,7 @@ mod tests {
         let big = Polygon { outer: vec![(-57.9, -38.0), (-57.89, -38.0), (-57.89, -37.99), (-57.9, -38.0)], holes: vec![] };
         let zone3 = [dot.clone(), big.clone()];
         let input = [std::slice::from_ref(&south), std::slice::from_ref(&north), &zone3[..]];
-        let out = reshape_coverage(&input, 2.0, Reshape::Smooth).polygons;
+        let out = reshape_coverage(&input, 2.0, Reshape::Smooth, false, false).polygons;
         assert_eq!(out[2], vec![big]);
     }
 
@@ -1234,12 +1524,16 @@ mod tests {
         let big = Polygon { outer: outer.clone(), holes: vec![island.iter().rev().copied().collect()] };
         let small = Polygon { outer: island.clone(), holes: vec![] };
         let input = [std::slice::from_ref(&big), std::slice::from_ref(&small)];
-        for mode in [Reshape::Simplify, Reshape::Smooth] {
-        let out = reshape_coverage(&input, 2.0, mode).polygons;
+        for mode in [Reshape::Simplify, Reshape::Smooth, Reshape::SmoothDense] {
+        let out = reshape_coverage(&input, 2.0, mode, false, false).polygons;
         let hole: HashSet<_> = out[0][0].holes[0].iter().map(|p| ((p.0 * 1e9) as i64, (p.1 * 1e9) as i64)).collect();
         let isl: HashSet<_> = out[1][0].outer.iter().map(|p| ((p.0 * 1e9) as i64, (p.1 * 1e9) as i64)).collect();
         assert_eq!(hole, isl);
-        assert!(isl.len() < island.len() / 4, "{mode:?}: {} de {}", isl.len(), island.len());
+        if mode == Reshape::SmoothDense {
+            assert!(isl.len() >= island.len() - 1, "{mode:?}: {} de {}", isl.len(), island.len());
+        } else {
+            assert!(isl.len() < island.len() / 4, "{mode:?}: {} de {}", isl.len(), island.len());
+        }
         assert_eq!(out[0][0].outer, outer);
         let before = area_ha(&[big.clone(), small.clone()]);
         let after = area_ha(&out.concat());
@@ -1287,8 +1581,8 @@ mod tests {
             Polygon { outer: north, holes: vec![] },
         ];
         let input: Vec<&[Polygon]> = polys.iter().map(std::slice::from_ref).collect();
-        for mode in [Reshape::Simplify, Reshape::Smooth] {
-        let out = reshape_coverage(&input, 20.0, mode).polygons;
+        for mode in [Reshape::Simplify, Reshape::Smooth, Reshape::SmoothDense] {
+        let out = reshape_coverage(&input, 20.0, mode, false, false).polygons;
         let before = area_ha(&polys);
         let after = area_ha(&out.concat());
         assert!((before - after).abs() < before * 1e-9, "{mode:?}: {before} -> {after}");
@@ -1298,7 +1592,9 @@ mod tests {
         let (lens_before, lens_after) = (geom::polygon_area_ha(&polys[1]), geom::polygon_area_ha(&out[1][0]));
         assert!((lens_after - lens_before).abs() / lens_before <= MAX_RING_AREA_CHANGE + 1e-9, "{mode:?}: {lens_before} -> {lens_after}");
         // Los bordes largos del costado sí se simplificaron.
+        if mode != Reshape::SmoothDense {
         assert!(out[0][0].vertex_count() < polys[0].vertex_count() / 2, "{mode:?}: {} de {}", out[0][0].vertex_count(), polys[0].vertex_count());
+        }
         }
     }
 }

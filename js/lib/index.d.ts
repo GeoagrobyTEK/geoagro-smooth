@@ -17,6 +17,27 @@ export interface Options {
   scale: number;
   /** "smooth" (default): curved borders; "simplify": fewer vertices, straight borders. */
   mode?: "smooth" | "simplify";
+  /**
+   * In "smooth" mode, drop the vertices the smoothed curve does not need.
+   * By default (false) every shared border keeps at least as many vertices
+   * as it had, spread along the curve. "simplify" always reduces vertices.
+   */
+  reduceVertices?: boolean;
+  /**
+   * Also reshape the borders used by a single polygon: the outline of the
+   * layer and the holes no polygon covers (default: false, they are left
+   * exactly as they are). The area gained or lost there counts in
+   * swappedAreaM2.
+   */
+  smoothOutline?: boolean;
+  /**
+   * Keep fixed the vertices where polygons only touch, like two pixels
+   * joined by a corner or a hole touching the edge of its polygon
+   * (default: false). Fixed, each part is rounded hanging from that point;
+   * free, the borders run past it and the parts come apart a little.
+   * Vertices where different polygons meet along borders are always fixed.
+   */
+  pinCorners?: boolean;
 }
 
 /** Resolves when the WebAssembly engine is loaded. */
@@ -29,5 +50,8 @@ export const ready: Promise<void>;
  */
 export function smooth<T extends Input>(input: T, options: Options): T;
 
-/** Like `smooth`, plus the area (m²) that moved from a polygon to a neighbor. */
+/**
+ * Like `smooth`, plus the area (m²) that moved from a polygon to a neighbor
+ * (and, with `smoothOutline`, the area gained or lost at the outline).
+ */
 export function smoothWithStats<T extends Input>(input: T, options: Options): { data: T; swappedAreaM2: number };

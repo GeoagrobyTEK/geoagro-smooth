@@ -34,7 +34,7 @@ const vertexCount = (g) =>
 test("neighbors keep sharing the smoothed border", async () => {
   await ready;
   const fc = twoZones();
-  const { data, swappedAreaM2 } = smoothWithStats(fc, { scale: 6 });
+  const { data, swappedAreaM2 } = smoothWithStats(fc, { scale: 6, reduceVertices: true });
   assert.equal(data.type, "FeatureCollection");
   assert.deepEqual(data.features.map((f) => f.properties.clase), [1, 2]);
   const [s, n] = data.features.map((f) => f.geometry);
@@ -49,6 +49,55 @@ test("neighbors keep sharing the smoothed border", async () => {
   assert.ok(swappedAreaM2 > 0);
   // The input is not modified.
   assert.deepEqual(fc, twoZones());
+});
+
+test("by default smoothing keeps the vertices", () => {
+  const fc = twoZones();
+  const reduced = smooth(fc, { scale: 6, reduceVertices: true });
+  const { data, swappedAreaM2 } = smoothWithStats(fc, { scale: 6 });
+  assert.deepEqual(smooth(fc, { scale: 6, reduceVertices: false }), data);
+  data.features.forEach((f, i) => {
+    assert.ok(vertexCount(f.geometry) >= vertexCount(fc.features[i].geometry));
+    assert.ok(vertexCount(f.geometry) > vertexCount(reduced.features[i].geometry));
+  });
+  const key = ([x, y]) => `${x},${y}`;
+  const north = new Set(data.features[1].geometry.coordinates[0].map(key));
+  const inner = data.features[0].geometry.coordinates[0].filter(([x, y]) => y > -36 + 1e-7);
+  for (const p of inner) assert.ok(north.has(key(p)), `missing ${p}`);
+  assert.ok(swappedAreaM2 > 0);
+  // "simplify" always reduces: it takes true or nothing, not false.
+  assert.deepEqual(
+    smooth(fc, { scale: 6, mode: "simplify", reduceVertices: true }),
+    smooth(fc, { scale: 6, mode: "simplify" }),
+  );
+  assert.throws(() => smooth(fc, { scale: 6, mode: "simplify", reduceVertices: false }), /simplify/);
+  assert.throws(() => smooth(fc, { scale: 6, reduceVertices: "no" }), /reduceVertices/);
+});
+
+test("the outline can be smoothed too", () => {
+  const fc = twoZones();
+  const corners = [px([0, 0]), px([40, 0])];
+  const has = (g, p) => g.coordinates[0].some(([x, y]) => x === p[0] && y === p[1]);
+  const kept = smoothWithStats(fc, { scale: 6 });
+  // By default the square corners of the outline stay.
+  for (const p of corners) assert.ok(has(kept.data.features[0].geometry, p));
+  for (const reduceVertices of [true, false]) {
+    const out = smoothWithStats(fc, { scale: 6, smoothOutline: true, reduceVertices });
+    // With smoothOutline they get rounded.
+    for (const p of corners) assert.ok(!has(out.data.features[0].geometry, p));
+    assert.ok(out.swappedAreaM2 > kept.swappedAreaM2);
+  }
+  assert.throws(() => smooth(fc, { scale: 6, smoothOutline: 1 }), /smoothOutline/);
+});
+
+test("pixels joined by a corner do not hang from it", () => {
+  const sq = (x, y, w) => ({ type: "Polygon", coordinates: [[[x, y], [x + w, y], [x + w, y + w], [x, y + w], [x, y]].map(px)] });
+  const corner = px([10, 10]);
+  const has = (g) => g.coordinates[0].some(([x, y]) => x === corner[0] && y === corner[1]);
+  const input = [sq(0, 0, 10), sq(10, 10, 10)];
+  assert.ok(smooth(input, { scale: 8, smoothOutline: true, pinCorners: true }).every(has));
+  assert.ok(!smooth(input, { scale: 8, smoothOutline: true }).some(has));
+  assert.throws(() => smooth(input, { scale: 8, pinCorners: "yes" }), /pinCorners/);
 });
 
 test("input shapes are kept", () => {

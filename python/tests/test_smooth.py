@@ -36,7 +36,7 @@ def overlap_and_union(geoms):
 
 def test_neighbors_still_fit_and_the_outline_stays():
     zones = classified_coverage()
-    out, swapped = geoagro_smooth.smooth_with_stats(zones, 6.0)
+    out, swapped = geoagro_smooth.smooth_with_stats(zones, 6.0, reduce_vertices=True)
     assert len(out) == 3
     assert all(g.is_valid for g in out)
     overlap, union = overlap_and_union(out)
@@ -48,6 +48,65 @@ def test_neighbors_still_fit_and_the_outline_stays():
     before, after = shapely.get_num_coordinates(zones), shapely.get_num_coordinates(out)
     assert (after[1:] < before[1:] / 2).all(), (before, after)
     assert swapped > 0
+
+
+def test_by_default_smoothing_keeps_the_vertices():
+    zones = classified_coverage()
+    reduced = geoagro_smooth.smooth(zones, 6.0, reduce_vertices=True)
+    out, swapped = geoagro_smooth.smooth_with_stats(zones, 6.0)
+    explicit = geoagro_smooth.smooth(zones, 6.0, reduce_vertices=False)
+    assert all(a.equals_exact(b, 0) for a, b in zip(out, explicit))
+    assert all(g.is_valid for g in out)
+    overlap, union = overlap_and_union(out)
+    _, union_before = overlap_and_union(zones)
+    assert overlap < union.area * 1e-9
+    assert abs(union.area - union_before.area) < union.area * 1e-9
+    before = shapely.get_num_coordinates(zones)
+    after = shapely.get_num_coordinates(out)
+    assert (after >= before).all(), (before, after)
+    assert (after[1:] > shapely.get_num_coordinates(reduced)[1:]).all()
+    assert swapped > 0
+    # "simplify" always reduces: it takes True or nothing, not False.
+    simplified = geoagro_smooth.smooth(zones, 4.0, mode="simplify")
+    also = geoagro_smooth.smooth(zones, 4.0, mode="simplify", reduce_vertices=True)
+    assert all(a.equals_exact(b, 0) for a, b in zip(simplified, also))
+    with pytest.raises(ValueError, match="simplify"):
+        geoagro_smooth.smooth(zones, 4.0, mode="simplify", reduce_vertices=False)
+
+
+def test_the_outline_can_be_smoothed_too():
+    zones = classified_coverage()
+    kept, swapped_kept = geoagro_smooth.smooth_with_stats(zones, 6.0)
+    for reduce in (True, False):
+        out, swapped = geoagro_smooth.smooth_with_stats(
+            zones, 6.0, smooth_outline=True, reduce_vertices=reduce
+        )
+        assert all(g.is_valid for g in out)
+        overlap, union = overlap_and_union(out)
+        assert overlap < union.area * 1e-9
+        # The layer outline (a square) is no longer the same...
+        _, union_before = overlap_and_union(zones)
+        assert not union.equals(union_before)
+        # ... but it barely moved, and that change counts as swapped area.
+        assert abs(union.area - union_before.area) < union_before.area * 0.02
+        assert swapped > swapped_kept
+    # By default the outline stays exactly as it was.
+    _, union_kept = overlap_and_union(kept)
+    _, union_before = overlap_and_union(zones)
+    assert union_kept.symmetric_difference(union_before).area < union_before.area * 1e-9
+
+
+def test_pixels_joined_by_a_corner_do_not_hang_from_it():
+    # Two pixel blocks of the same class that touch only at a corner.
+    a = box(LON0, LAT0, LON0 + 10 * DLON, LAT0 + 10 * DLAT)
+    b = box(LON0 + 10 * DLON, LAT0 + 10 * DLAT, LON0 + 20 * DLON, LAT0 + 20 * DLAT)
+    corner = shapely.Point(LON0 + 10 * DLON, LAT0 + 10 * DLAT)
+    pinned = geoagro_smooth.smooth([a, b], 8.0, smooth_outline=True, pin_corners=True)
+    assert all(g.touches(corner) for g in pinned)
+    free = geoagro_smooth.smooth([a, b], 8.0, smooth_outline=True)
+    assert all(g.is_valid for g in free)
+    assert not free[0].intersects(free[1])
+    assert all(not g.intersects(corner) for g in free)
 
 
 def test_simplify_mode_and_zero_scale():

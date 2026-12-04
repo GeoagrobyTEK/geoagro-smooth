@@ -26,7 +26,8 @@ ZOOMS = {
     "compare": (0.50, 0.38, 0.28, 0.24),
     "scales": (0.24, 0.62, 0.14, 0.12),
 }
-SCALE_M = 8
+PIXEL_M = 2
+SCALE_M = 3 * PIXEL_M  # the recommended scale for pixels under 5 m
 
 
 def synthetic_field(h=140, w=220, seed=11, pixel_m=2.0):
@@ -135,7 +136,7 @@ def main():
     axes[0].add_patch(plt.Rectangle((zoom[0], zoom[2]), zoom[1] - zoom[0], zoom[3] - zoom[2],
                                     fill=False, edgecolor="#1f3fff", linewidth=2))
     layer.draw(axes[1], gdf, f"Polygonized raster: {vertices(gdf):,} vertices", zoom)
-    layer.draw(axes[2], smoothed, f"geoagro-smooth, scale {SCALE_M} m: {vertices(smoothed):,} vertices", zoom)
+    layer.draw(axes[2], smoothed, f"geoagro-smooth, scale {SCALE_M} m (3 pixels): {vertices(smoothed):,} vertices", zoom)
     for ax in axes[1:]:
         for side in ax.spines.values():
             side.set_visible(True)
@@ -157,7 +158,7 @@ def main():
 
     # 2. Each polygon on its own vs. the whole coverage, zoomed in.
     zoom = layer.window("compare")
-    naive = each_polygon_on_its_own(gdf, SCALE_M / 2)
+    naive = each_polygon_on_its_own(gdf, 2 * PIXEL_M)
     gaps, overlaps = layer.gaps_and_overlaps(naive)
     gaps_c, overlaps_c = layer.gaps_and_overlaps(smoothed)
     fig, axes = plt.subplots(1, 3, figsize=(16, 5.2))
@@ -184,7 +185,7 @@ def main():
 
     # 3. Scales and modes, zoomed in, over the original borders (dashed).
     zoom = layer.window("scales")
-    panels = [("smooth", 4), ("smooth", 8), ("smooth", 16), ("simplify", 4)]
+    panels = [("smooth", PIXEL_M), ("smooth", 3 * PIXEL_M), ("smooth", 5 * PIXEL_M), ("simplify", 3 * PIXEL_M)]
     fig, axes = plt.subplots(1, 4, figsize=(18, 5.4))
     for ax, (mode, scale) in zip(axes, panels):
         out, sw = geoagro_smooth.smooth_with_stats(gdf, scale=scale, mode=mode)

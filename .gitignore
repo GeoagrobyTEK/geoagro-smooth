@@ -9,3 +9,6 @@ js/pkg-node/
 js/pkg-web/
 .pytest_cache/
 *.pdb
+
+# Capas de prueba locales (datos de clientes y de terceros)
+test_files/

@@ -1,7 +1,7 @@
 //! WebAssembly bindings. The friendly API (FeatureCollections, options)
 //! lives in `js/lib/`.
 
-use geoagro_smooth::{smooth_coverage, Mode, Polygon, Ring};
+use geoagro_smooth::{smooth_coverage_with, Mode, Options, Polygon, Ring};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -49,11 +49,20 @@ fn from_polygon(p: &Polygon) -> Vec<Vec<Position>> {
         .collect()
 }
 
-/// `smoothGeometries(geometries, scaleM, mode)`: one GeoJSON Polygon /
-/// MultiPolygon (or null) per zone. Returns `{ geometries, swappedAreaM2 }`.
+/// `smoothGeometries(geometries, scaleM, mode, reduceVertices, smoothOutline, pinCorners)`: one
+/// GeoJSON Polygon / MultiPolygon (or null) per zone. Returns
+/// `{ geometries, swappedAreaM2 }`.
 #[wasm_bindgen(js_name = smoothGeometries)]
-pub fn smooth_geometries(geometries: JsValue, scale_m: f64, mode: &str) -> Result<JsValue, JsError> {
+pub fn smooth_geometries(
+    geometries: JsValue,
+    scale_m: f64,
+    mode: &str,
+    reduce_vertices: bool,
+    smooth_outline: bool,
+    pin_corners: bool,
+) -> Result<JsValue, JsError> {
     let mode: Mode = mode.parse()?;
+    let options = Options { mode, reduce_vertices, smooth_outline, pin_corners };
     let input: Vec<Option<Geometry>> = serde_wasm_bindgen::from_value(geometries)
         .map_err(|e| JsError::new(&format!("expected an array of GeoJSON Polygon/MultiPolygon geometries: {e}")))?;
     let mut zones = Vec::with_capacity(input.len());
@@ -66,7 +75,7 @@ pub fn smooth_geometries(geometries: JsValue, scale_m: f64, mode: &str) -> Resul
             }
         });
     }
-    let out = smooth_coverage(&zones, scale_m, mode)?;
+    let out = smooth_coverage_with(&zones, scale_m, options)?;
     let geometries = out
         .zones
         .iter()
