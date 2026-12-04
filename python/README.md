@@ -1,9 +1,13 @@
 # geoagro-smooth
 
-[![PyPI](https://img.shields.io/pypi/v/geoagro-smooth?color=2e9b4e)](https://pypi.org/project/geoagro-smooth/)
-[![npm](https://img.shields.io/npm/v/geoagro-smooth?color=2e9b4e)](https://www.npmjs.com/package/geoagro-smooth)
+[![Try it in your browser](https://img.shields.io/badge/try_it-in_your_browser-2e9b4e?logo=leaflet&logoColor=white)](https://geoagrobytek.github.io/geoagro-smooth/)
+[![PyPI](https://img.shields.io/pypi/v/geoagro-smooth?logo=pypi&logoColor=white&label=PyPI&color=2e9b4e)](https://pypi.org/project/geoagro-smooth/)
+[![npm](https://img.shields.io/npm/v/geoagro-smooth?logo=npm&label=npm&color=2e9b4e)](https://www.npmjs.com/package/geoagro-smooth)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776ab?logo=python&logoColor=white)](https://pypi.org/project/geoagro-smooth/)
+[![Node 18+](https://img.shields.io/badge/node-18%2B-5fa04e?logo=nodedotjs&logoColor=white)](https://www.npmjs.com/package/geoagro-smooth)
+[![Rust + WebAssembly](https://img.shields.io/badge/engine-Rust_%2B_WebAssembly-b7410e?logo=rust&logoColor=white)](https://github.com/GeoagrobyTEK/geoagro-smooth/tree/main/core)
 [![CI](https://github.com/GeoagrobyTEK/geoagro-smooth/actions/workflows/ci.yml/badge.svg)](https://github.com/GeoagrobyTEK/geoagro-smooth/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/GeoagrobyTEK/geoagro-smooth/blob/main/LICENSE)
 
 **Smooth the pixel stairs out of polygonized classified rasters (yield maps,
 NDVI zones, prescriptions) without opening gaps or overlaps between classes.**
@@ -267,6 +271,7 @@ on a map, without installing anything.
 - Shows vertices, area that changed class, time and file sizes before and
   after, and downloads the result as GeoJSON.
 - Writes the Python and JavaScript code for the options you chose.
+- The side panel can be resized by dragging its edge (double-click resets it).
 - Keeps the options in the address, so a link reopens the same settings.
 
 To run it from a clone of this repository (needs Rust and
