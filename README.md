@@ -378,4 +378,4 @@ classes very well. This project extends it to multi-class coverages.
 
 ## Author
 
-Developed by [Mariano Bonelli](https://www.linkedin.com/in/marianobonelli/).
+Developed by [Mariano Bonelli](https://www.linkedin.com/in/mariano-francisco-bonelli/).
