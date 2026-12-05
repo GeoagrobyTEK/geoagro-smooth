@@ -1,6 +1,6 @@
 {
   "name": "geoagro-smooth",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Topology-preserving smoothing of polygon coverages from classified rasters (WGS84, WebAssembly)",
   "license": "MIT",
   "type": "module",
