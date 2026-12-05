@@ -344,8 +344,38 @@ npm run build && npm test
   `.github/workflows/release.yml`). Bump the version in `Cargo.toml` and
   `js/package.json` first.
 
+## Contributing
+
+Contributions are welcome: bug reports, layers that smooth badly, fixes and
+new features.
+
+- **Issues.** Open an [issue](https://github.com/GeoagrobyTEK/geoagro-smooth/issues)
+  for bugs and ideas. For a layer that gives a bad result, attach it (or a
+  small cut of it) with the options you used, or a link from the
+  [test bench](https://geoagrobytek.github.io/geoagro-smooth/), which keeps
+  the options in the address.
+- **Pull requests.** Fork the repository, make your change on a branch and
+  open a pull request against `main`. For larger changes, open an issue first
+  to agree on the approach.
+  - Add or update tests, and run them as in [Development](#development):
+    `cargo test`, `cargo clippy -- -D warnings`, `pytest` and `npm test`.
+  - Keep the Python and JavaScript packages in step: an option added to one
+    goes to the other, with the same default.
+  - If the change affects the README figures or the numbers in it, update
+    them too.
+- **Review.** `main` is protected: every change goes through a pull request,
+  CI has to pass, and it needs the approval of the maintainer (see
+  [`.github/CODEOWNERS`](.github/CODEOWNERS)) before it is merged. CI runs on
+  pull requests from first-time contributors once a maintainer approves it.
+- **Releases** are made by the maintainer; contributors don't need to bump
+  versions.
+
 ## License
 
 MIT. The idea of smoothing raster-derived polygons comes from
 [Smoothify](https://github.com/DPIRD-DMA/Smoothify) (MIT), which handles single
 classes very well. This project extends it to multi-class coverages.
+
+## Author
+
+Developed by [Mariano Bonelli](https://www.linkedin.com/in/marianobonelli/).
