@@ -12,7 +12,9 @@
 //!
 //! Después se revisa que nada se cruce, que ningún anillo se deforme y que
 //! los huecos sigan adentro de su zona; los bordes con problemas se vuelven
-//! a rehacer con la mitad de tolerancia, hasta dejarlos como estaban.
+//! a rehacer con la mitad de tolerancia, hasta dejarlos como estaban. Un
+//! contorno que solo se cruza en algunos lugares (lotes dibujados aparte
+//! que se rozan) primero se corta ahí, y se suavizan menos solo esos tramos.
 
 use std::collections::{HashMap, HashSet};
 
@@ -61,6 +63,9 @@ struct RingTopo {
     sliver: bool,
     area_m2: f64,
 }
+
+/// Por borde, dónde se cruza con otro (puntos en grados).
+type Spots = HashMap<usize, Vec<(f64, f64)>>;
 
 struct Topology {
     pts: Vec<(f64, f64)>,
@@ -230,10 +235,12 @@ impl Topology {
     }
 
     /// Bordes simplificados que hay que simplificar menos: los que se
-    /// cruzan con otro, deforman un anillo o dejan un hueco afuera.
-    fn conflicts(&self, pts: &[(f64, f64)], simp: &[Vec<usize>], tol: &[f64]) -> HashSet<usize> {
+    /// cruzan con otro, deforman un anillo o dejan un hueco afuera. Para los
+    /// que solo se cruzan, también dónde (el medio de cada lado que cruza).
+    fn conflicts(&self, pts: &[(f64, f64)], simp: &[Vec<usize>], tol: &[f64]) -> (HashSet<usize>, Spots) {
         let movable = |e: usize| tol[e] > 0.0;
         let mut bad: HashSet<usize> = HashSet::new();
+        let mut spots: Spots = HashMap::new();
         let mark_ring = |bad: &mut HashSet<usize>, ri: usize| {
             bad.extend(self.rings[ri].parts.iter().map(|&(e, _)| e).filter(|&e| movable(e)));
         };
@@ -290,8 +297,10 @@ impl Topology {
             }
         }
         if segs.is_empty() {
-            return bad;
+            return (bad, spots);
         }
+        // Los marcados hasta acá se rehacen enteros (no hay un lugar).
+        let whole = bad.clone();
         let (mut minx, mut miny, mut maxx, mut maxy) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
         for &(x, y) in pts {
             minx = minx.min(x);
@@ -324,18 +333,25 @@ impl Topology {
                 let (ei, a, b) = segs[i as usize];
                 for &j in &cell[k + 1..] {
                     let (ej, c, d) = segs[j as usize];
-                    if !(movable(ei) || movable(ej)) || (bad.contains(&ei) && bad.contains(&ej)) {
+                    if !(movable(ei) || movable(ej)) || (whole.contains(&ei) && whole.contains(&ej)) {
                         continue;
                     }
                     if segments_conflict(pts, (a, b), (c, d)) {
                         why(ei, || format!("cruza el borde {ej} ({} usos, mov. {})", self.edges[ej].users.len(), movable(ej)));
                         why(ej, || format!("cruza el borde {ei} ({} usos, mov. {})", self.edges[ei].users.len(), movable(ei)));
-                        bad.extend([ei, ej].into_iter().filter(|&e| movable(e)));
+                        let mid = |p: usize, q: usize| ((pts[p].0 + pts[q].0) / 2.0, (pts[p].1 + pts[q].1) / 2.0);
+                        for (e, spot) in [(ei, mid(a, b)), (ej, mid(c, d))] {
+                            if movable(e) {
+                                bad.insert(e);
+                                spots.entry(e).or_default().push(spot);
+                            }
+                        }
                     }
                 }
             }
         }
-        bad
+        spots.retain(|e, _| !whole.contains(e));
+        (bad, spots)
     }
 
     fn assemble(&self, pts: &[(f64, f64)], simp: &[Vec<usize>], features: &[&[Polygon]]) -> Vec<Vec<Polygon>> {
@@ -369,6 +385,120 @@ impl Topology {
             }
         }
         out
+    }
+
+    /// Corta un borde por sus vértices originales alrededor de los lugares
+    /// (`spots`) donde la curva nueva se cruza con algo, dejando `margin_m`
+    /// metros de cada lado. Así solo esos tramos se suavizan menos, y no el
+    /// borde entero. Sirve para el contorno de un lote que roza el de otro
+    /// dibujado aparte (sin compartir vértices): si no, ese roce dejaría
+    /// todo el contorno como estaba. Devuelve los tramos (el primero sigue
+    /// siendo `e`) y si cada uno tiene un cruce; nada si no hay dónde cortar.
+    fn split_around(&mut self, e: usize, spots: &[(f64, f64)], margin_m: f64) -> Option<Vec<(usize, bool)>> {
+        let edge = &self.edges[e];
+        let (verts, closed) = (&edge.verts, edge.closed);
+        let n = verts.len();
+        if n < 3 {
+            return None;
+        }
+        let origin = self.pts[verts[0]];
+        let local: Vec<(f64, f64)> = verts.iter().map(|&v| geom::to_local(origin, self.pts[v])).collect();
+        let segs = if closed { n } else { n - 1 };
+        // Largo hasta cada vértice (en un anillo, `cum[n]` es el total).
+        let mut cum = vec![0.0; segs + 1];
+        for i in 0..segs {
+            let (a, b) = (local[i], local[(i + 1) % n]);
+            cum[i + 1] = cum[i] + (b.0 - a.0).hypot(b.1 - a.1);
+        }
+        let total = cum[segs];
+        // Para cada lugar: el lado de la línea original más cercano.
+        let on_seg: Vec<usize> = spots
+            .iter()
+            .map(|&s| {
+                let p = geom::to_local(origin, s);
+                let dist = |i: usize| {
+                    let (a, b) = (local[i], local[(i + 1) % n]);
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let len2 = dx * dx + dy * dy;
+                    let t = if len2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                    (a.0 + dx * t - p.0).hypot(a.1 + dy * t - p.1)
+                };
+                (0..segs).min_by(|&i, &j| dist(i).total_cmp(&dist(j))).unwrap_or(0)
+            })
+            .collect();
+        let mut cuts: Vec<usize> = Vec::new();
+        for &i in &on_seg {
+            let (from, to) = (cum[i] - margin_m, cum[i + 1] + margin_m);
+            if closed {
+                if to - from >= total {
+                    continue;
+                }
+                let from = from.rem_euclid(total);
+                let to = to.rem_euclid(total);
+                let lo = (0..n).rev().find(|&k| cum[k] <= from).unwrap_or(0);
+                let hi = (0..n).find(|&k| cum[k] >= to).unwrap_or(0);
+                if lo != hi {
+                    cuts.extend([lo, hi]);
+                }
+            } else {
+                if let Some(lo) = (1..n - 1).rev().find(|&k| cum[k] <= from) {
+                    cuts.push(lo);
+                }
+                if let Some(hi) = (1..n - 1).find(|&k| cum[k] >= to) {
+                    cuts.push(hi);
+                }
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        if cuts.is_empty() || (closed && cuts.len() < 2) {
+            return None;
+        }
+        // Límites de los tramos (en un anillo, desde el primer corte y
+        // dando la vuelta).
+        let bounds: Vec<usize> = if closed {
+            cuts.iter().copied().chain(std::iter::once(cuts[0] + n)).collect()
+        } else {
+            std::iter::once(0).chain(cuts.iter().copied()).chain(std::iter::once(n - 1)).collect()
+        };
+        let (users, verts) = (edge.users.clone(), verts.clone());
+        let mut pieces: Vec<(usize, bool)> = Vec::with_capacity(bounds.len() - 1);
+        for k in 0..bounds.len() - 1 {
+            let (b0, b1) = (bounds[k], bounds[k + 1]);
+            let piece: Vec<usize> = (b0..=b1).map(|i| verts[i % n]).collect();
+            let crossed = on_seg.iter().any(|&i| {
+                let i = if closed && i < bounds[0] { i + n } else { i };
+                b0 <= i && i < b1
+            });
+            let id = if k == 0 { e } else { self.edges.len() };
+            let new = Edge { verts: piece, closed: false, users: users.clone() };
+            if k == 0 {
+                self.edges[e] = new;
+            } else {
+                self.edges.push(new);
+            }
+            pieces.push((id, crossed));
+        }
+        // Los anillos que lo recorren pasan por los tramos, en orden.
+        let ids: Vec<usize> = pieces.iter().map(|&(id, _)| id).collect();
+        let mut rings: Vec<usize> = users;
+        rings.dedup();
+        for ri in rings {
+            let parts = std::mem::take(&mut self.rings[ri].parts);
+            self.rings[ri].parts = parts
+                .into_iter()
+                .flat_map(|(pe, rev)| {
+                    if pe != e {
+                        vec![(pe, rev)]
+                    } else if rev {
+                        ids.iter().rev().map(|&id| (id, true)).collect()
+                    } else {
+                        ids.iter().map(|&id| (id, false)).collect()
+                    }
+                })
+                .collect();
+        }
+        Some(pieces)
     }
 }
 
@@ -972,18 +1102,21 @@ pub fn reshape_coverage(features: &[&[Polygon]], tol_m: f64, mode: Reshape, outl
     if !(tol_m.is_finite() && tol_m > 0.0) {
         return unchanged();
     }
-    let topo = Topology::build(features, pin_corners);
+    let mut topo = Topology::build(features, pin_corners);
     let mut pts = topo.pts.clone();
-    let redo = |pts: &mut Vec<(f64, f64)>, e: usize, t: f64| match mode {
-        Reshape::Simplify => simplify_edge(pts, &topo.edges[e], t),
-        Reshape::Smooth => smooth_edge(pts, &topo.edges[e], t, true),
-        Reshape::SmoothDense => smooth_edge(pts, &topo.edges[e], t, false),
+    let redo = |pts: &mut Vec<(f64, f64)>, edge: &Edge, t: f64| match mode {
+        Reshape::Simplify => simplify_edge(pts, edge, t),
+        Reshape::Smooth => smooth_edge(pts, edge, t, true),
+        Reshape::SmoothDense => smooth_edge(pts, edge, t, false),
     };
     let movable = |e: &Edge| e.shared() || (outline && e.outline());
     let mut tol: Vec<f64> = topo.edges.iter().map(|e| if movable(e) { tol_m } else { 0.0 }).collect();
-    let mut simp: Vec<Vec<usize>> = (0..topo.edges.len()).map(|e| redo(&mut pts, e, tol[e])).collect();
-    for _ in 0..MAX_ROUNDS {
-        let bad = topo.conflicts(&pts, &simp, &tol);
+    let mut simp: Vec<Vec<usize>> = topo.edges.iter().zip(&tol).map(|(e, &t)| redo(&mut pts, e, t)).collect();
+    // Las vueltas en que se corta algún borde no cuentan: cada corte deja
+    // más bordes (hasta uno por lado), así que no pueden seguir siempre.
+    let mut rounds = 0;
+    while rounds < MAX_ROUNDS {
+        let (bad, spots) = topo.conflicts(&pts, &simp, &tol);
         if bad.is_empty() {
             let swapped_m2 = topo
                 .edges
@@ -998,12 +1131,35 @@ pub fn reshape_coverage(features: &[&[Polygon]], tol_m: f64, mode: Reshape, outl
                 .sum();
             return Reshaped { polygons: topo.assemble(&pts, &simp, features), swapped_m2 };
         }
+        let mut split = false;
         for e in bad {
-            tol[e] /= 2.0;
-            if tol[e] < MIN_TOL_M {
-                tol[e] = 0.0;
+            // Un contorno que solo se cruza en algunos lugares: se corta ahí y
+            // se suavizan menos solo esos tramos.
+            let pieces = match spots.get(&e) {
+                Some(at) if topo.edges[e].outline() => topo.split_around(e, at, tol_m),
+                _ => None,
+            };
+            let pieces = match pieces {
+                Some(p) => {
+                    split = true;
+                    tol.resize(topo.edges.len(), tol[e]);
+                    simp.resize(topo.edges.len(), Vec::new());
+                    p
+                }
+                None => vec![(e, true)],
+            };
+            for (p, crossed) in pieces {
+                if crossed {
+                    tol[p] /= 2.0;
+                    if tol[p] < MIN_TOL_M {
+                        tol[p] = 0.0;
+                    }
+                }
+                simp[p] = redo(&mut pts, &topo.edges[p], tol[p]);
             }
-            simp[e] = redo(&mut pts, e, tol[e]);
+        }
+        if !split {
+            rounds += 1;
         }
     }
     // No debería pasar: cada vuelta achica la tolerancia de algún borde.
@@ -1128,7 +1284,7 @@ pub(crate) fn diagnose(features: &[&[Polygon]], tol_m: f64) -> String {
         let mut rounds = 0;
         *WHY.lock().unwrap() = Some(Vec::new());
         for _ in 0..MAX_ROUNDS {
-            let bad = topo.conflicts(&pts, &simp, &tol);
+            let (bad, _) = topo.conflicts(&pts, &simp, &tol);
             if bad.is_empty() {
                 break;
             }
@@ -1344,6 +1500,35 @@ mod tests {
         let smooth = &reshape_coverage(&alone, 4.0, Reshape::Smooth, true, false).polygons[0][0];
         assert!(smooth.vertex_count() < south.vertex_count() / 2, "{} de {}", smooth.vertex_count(), south.vertex_count());
         assert!(geom::is_simple(smooth));
+    }
+
+    #[test]
+    fn lots_drawn_apart_that_touch_still_get_their_outline_smoothed() {
+        // Dos lotes dibujados por separado, sin vértices en común: el de la
+        // derecha se mete 20 cm en el de la izquierda en un tramo de 20 m.
+        // Los dos tienen el lado de abajo en escalera.
+        let mut left = stairs(-58.0, -38.0, 100);
+        left.extend([at(100.0, 100.0), at(0.0, 100.0), at(0.0, 0.0)]);
+        let mut right: Ring = (0..=100).map(|i| at(99.8 + i as f64, 40.0 + (i % 2) as f64)).collect();
+        right.extend([at(199.8, 60.0), at(99.8, 60.0), at(99.8, 40.0)]);
+        let (a, b) = (Polygon { outer: left, holes: vec![] }, Polygon { outer: right, holes: vec![] });
+        let input = [std::slice::from_ref(&a), std::slice::from_ref(&b)];
+        for mode in [Reshape::Simplify, Reshape::Smooth, Reshape::SmoothDense] {
+            let out = reshape_coverage(&input, 4.0, mode, true, false);
+            let (sa, sb) = (&out.polygons[0][0], &out.polygons[1][0]);
+            // El roce no deja todo el contorno como estaba: las escaleras
+            // lejos de él se suavizan...
+            for (orig, new, name) in [(&a, sa, "izquierdo"), (&b, sb, "derecho")] {
+                let steps: Vec<_> = orig.outer.iter().take(101).skip(10).take(60).collect();
+                let left = steps.iter().filter(|p| new.outer.contains(p)).count();
+                assert!(left < steps.len() / 2, "{mode:?}, lote {name}: quedan {left} de {}", steps.len());
+                assert!(geom::is_simple(new), "{mode:?}, lote {name}");
+            }
+            // ... y el tramo donde se tocan queda como estaba.
+            for p in [at(100.0, 100.0), at(99.8, 60.0), at(99.8, 40.0)] {
+                assert!(sa.outer.contains(&p) || sb.outer.contains(&p), "{mode:?}: {p:?}");
+            }
+        }
     }
 
     /// Un punto a `x`, `y` metros del origen de las pruebas.
@@ -1598,3 +1783,4 @@ mod tests {
         }
     }
 }
+

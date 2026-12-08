@@ -74,7 +74,9 @@ pub struct Options {
     /// Also reshape the borders used by a single zone: the outline of the
     /// coverage and the holes no zone covers (default: `false`, they are
     /// left exactly as they are). The area gained or lost there counts in
-    /// [`Output::swapped_area_m2`].
+    /// [`Output::swapped_area_m2`]. Where an outline touches another zone
+    /// without sharing vertices (field boundaries drawn separately), only the
+    /// stretch around the contact is left as it was.
     pub smooth_outline: bool,
     /// Keep fixed the vertices where polygons only touch, like two pixels
     /// joined by a corner or a hole touching the edge of its polygon

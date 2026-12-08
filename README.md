@@ -59,7 +59,9 @@ layer.</sub>
 - **Valid output.**
   - There are never gaps, overlaps or self-intersections.
   - A border whose smoothing would cause a problem is redone at a smaller
-    scale, down to leaving it as it was.
+    scale, down to leaving it as it was. An outline that only crosses
+    something in a few places is first cut there, so only those stretches
+    get less smoothing.
 - **Little area changes class.**
   - Borders are smoothed with Taubin's filter, which does not shrink shapes,
     so they run through the middle of the pixel stairs.
@@ -69,6 +71,9 @@ layer.</sub>
   - Coordinates rounded to ~1 cm.
   - T-junctions, where one side of a border has a vertex the other lacks.
   - Dust-sized polygons left over by the polygonization.
+  - Field boundaries digitized one by one, which touch or overlap a little
+    without sharing vertices: with `smooth_outline`, each outline is smoothed
+    except right where it meets its neighbor.
   - Holes given to the wrong polygon of a MultiPolygon, as some shapefile
     readers do.
 - **Fast.** A 51 ha, 7-class field map (27,000 vertices) takes about 35 ms
@@ -179,7 +184,11 @@ lines are the original pixel borders.</sub>
 - **`smooth_outline=True`** (`smoothOutline: true`) also smooths (or
   simplifies) the outline of the layer and the holes no class covers. By
   default they keep the exact field boundary. The area gained or lost there
-  counts in the swapped area.
+  counts in the swapped area. It also works on a layer of field boundaries
+  drawn separately: where two outlines touch or overlap without sharing
+  vertices, the stretch around the contact (one `scale` to each side, out to
+  the next original vertex) stays as it was, and the rest of each outline is
+  smoothed.
 - **`pin_corners=True`** (`pinCorners: true`) keeps fixed the vertices
   where polygons only touch: two pixels joined by a corner, or a hole that
   touches the edge of its polygon. By default they are free, so the borders
@@ -204,7 +213,7 @@ lines are the original pixel borders.</sub>
 | `mode` | `"smooth"` (default): curved borders without stairs. `"simplify"`: fewer vertices, straight borders. |
 | `reduce_vertices` / `reduceVertices` | Only for `"smooth"`. `False` (default): every shared border keeps at least as many vertices as it had, spread along the curve. `True`: drop the vertices the curve does not need. `"simplify"` always reduces vertices, so it rejects `False`. |
 | `pin_corners` / `pinCorners` | `False` (default): where polygons only touch at a vertex (pixels joined by a corner, a hole touching its polygon's edge), the borders run past it and come apart a little. `True`: that vertex stays fixed. Vertices where different polygons meet along borders are always fixed. |
-| `smooth_outline` / `smoothOutline` | `False` (default): the outline of the layer and uncovered holes are left exactly as they are. `True`: they are reshaped like the shared borders, with the points where they meet a shared border fixed. |
+| `smooth_outline` / `smoothOutline` | `False` (default): the outline of the layer and uncovered holes are left exactly as they are. `True`: they are reshaped like the shared borders, with the points where they meet a shared border fixed. Where an outline touches another polygon without sharing vertices, only the stretch around the contact is left as it was. |
 
 Each input geometry is one **zone**: a class (MultiPolygon), a feature, or a
 single polygon. Neighbors must share their border vertices, as they do when
@@ -307,7 +316,11 @@ cd js && npm run demo     # builds the engine and opens http://127.0.0.1:8765/de
    - holes left outside their polygon.
 
    Edges with problems are redone at half the scale, and this repeats until
-   nothing conflicts.
+   nothing conflicts. An outline edge (with `smooth_outline`) that only
+   crosses something is first cut at its original vertices, one `scale` to
+   each side of every crossing; only the pieces with a crossing are redone at
+   half the scale, and the rest keep theirs. Without this, a field boundary
+   that grazes its neighbor's would be left entirely as it was.
 4. **Assembly.** Every zone is rebuilt from the same reshaped edges.
 
 The *swapped area* is the area between the original and the new borders, which

@@ -27,7 +27,9 @@ export interface Options {
    * Also reshape the borders used by a single polygon: the outline of the
    * layer and the holes no polygon covers (default: false, they are left
    * exactly as they are). The area gained or lost there counts in
-   * swappedAreaM2.
+   * swappedAreaM2. Where an outline touches another polygon without sharing
+   * vertices (field boundaries drawn separately), only the stretch around
+   * the contact is left as it was.
    */
   smoothOutline?: boolean;
   /**

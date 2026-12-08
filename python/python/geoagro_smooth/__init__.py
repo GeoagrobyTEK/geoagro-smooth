@@ -133,7 +133,9 @@ def smooth(
         Also reshape the borders used by a single polygon: the outline of
         the layer and the holes no polygon covers. By default (``False``)
         they are left exactly as they are. The area gained or lost there
-        counts in the swapped area.
+        counts in the swapped area. Where an outline touches another polygon
+        without sharing vertices (field boundaries drawn separately), only
+        the stretch around the contact is left as it was.
     pin_corners
         Keep fixed the vertices where polygons only touch, like two pixels
         joined by a corner or a hole touching the edge of its polygon. By
