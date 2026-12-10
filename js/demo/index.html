@@ -77,6 +77,13 @@
       </div>
     </label>
     <div class="hint" id="pixelHint">Recommended: 1 pixel for pixels of 5 m or more, 3 pixels for smaller ones.</div>
+    <label>Minimum area (m²)
+      <div class="row">
+        <input id="minAreaRange" type="range" min="0" max="10000" step="50" value="0" />
+        <input id="minArea" type="number" min="0" step="any" value="0" />
+      </div>
+    </label>
+    <div class="hint" id="minAreaHint"></div>
     <label>Mode
       <select id="mode">
         <option value="smooth">smooth: curved borders</option>
@@ -102,6 +109,7 @@
     <legend>Result</legend>
     <table>
       <tr><td>Polygons</td><td id="sFeat">–</td></tr>
+      <tr><td>Patches (parts)</td><td id="sParts">–</td></tr>
       <tr><td>Vertices before</td><td id="sBefore">–</td></tr>
       <tr><td>Vertices after</td><td id="sAfter">–</td></tr>
       <tr><td id="sSwapLabel">Area that changes class</td><td id="sSwap">–</td></tr>
@@ -344,6 +352,7 @@
     pixel = p;
     if (p == null) {
       $("pixelHint").textContent = "This does not look like a pixel layer. Recommended: 1 pixel for pixels of 5 m or more, 3 pixels for smaller ones.";
+      syncMinArea();
       return;
     }
     const fmt = (v) => num(v, v < 1 ? 2 : v < 10 ? 1 : 0);
@@ -354,6 +363,7 @@
     $("scaleRange").max = Math.max(60, Math.ceil(r * 4));
     $("scaleRange").step = p < 2 ? 0.1 : 0.5;
     if (setScale) setScaleValue(r);
+    syncMinArea();
   }
   function setScaleValue(v) {
     $("scale").value = v;
@@ -363,6 +373,7 @@
   // ---- Cálculo ----
   const vertexCount = (g) => (!g ? 0 : g.type === "Polygon" ? g.coordinates.flat().length : g.coordinates.flat(2).length);
   const total = (fc) => fc.features.reduce((a, f) => a + vertexCount(f.geometry), 0);
+  const partCount = (fc) => fc.features.reduce((a, f) => a + (!f.geometry ? 0 : f.geometry.type === "Polygon" ? (f.geometry.coordinates.length ? 1 : 0) : f.geometry.coordinates.length), 0);
 
   function ringAreaM2(r) {
     const lat0 = (r[0][1] * Math.PI) / 180, k = 111319.49;
@@ -390,7 +401,8 @@
         const t = performance.now();
         const smoothOutline = $("outline").checked;
         const pinCorners = $("pinCorners").checked;
-        const { data, swappedAreaM2 } = smoothWithStats(input, { scale, mode, reduceVertices, smoothOutline, pinCorners });
+        const minArea = Number($("minArea").value) || 0;
+        const { data, swappedAreaM2 } = smoothWithStats(input, { scale, mode, reduceVertices, smoothOutline, pinCorners, minArea });
         const ms = performance.now() - t;
         result = data;
         resultJson = JSON.stringify(rounded(data, $("decimals").value));
@@ -398,6 +410,7 @@
         const before = total(input), after = total(data);
         const area = areaM2(input);
         $("sFeat").textContent = num(input.features.length);
+        $("sParts").textContent = `${num(partCount(input))} → ${num(partCount(data))}`;
         $("sBefore").textContent = num(before);
         $("sAfter").textContent = `${num(after)} (${before ? Math.round((after / before) * 100) : 0}%)`;
         $("sSwap").textContent = `${num(swappedAreaM2 / 1e4, 3)} ha (${num(area ? (swappedAreaM2 / area) * 100 : 0, 2)}%)`;
@@ -460,6 +473,7 @@
       reduce: mode === "smooth" && $("reduce").checked,
       outline: $("outline").checked,
       pin: $("pinCorners").checked,
+      minArea: Number($("minArea").value) || 0,
       decimals: $("decimals").value,
     };
   }
@@ -470,6 +484,7 @@
     if (o.reduce) args.push("reduce_vertices=True");
     if (o.outline) args.push("smooth_outline=True");
     if (o.pin) args.push("pin_corners=True");
+    if (o.minArea) args.push(`min_area=${o.minArea}`);
     const precision = o.decimals ? `, COORDINATE_PRECISION=${o.decimals}` : "";
     return [
       "# pip install geoagro-smooth geopandas",
@@ -487,6 +502,7 @@
     if (o.reduce) opts.push("reduceVertices: true");
     if (o.outline) opts.push("smoothOutline: true");
     if (o.pin) opts.push("pinCorners: true");
+    if (o.minArea) opts.push(`minArea: ${o.minArea}`);
     const shapefile = /\.(zip|shp)$/i.test(inputName);
     const file = shapefile ? inputName.replace(/\.shp$/i, ".zip") : inputName;
     const lines = [
@@ -530,6 +546,7 @@
   if (params.has("reduce")) $("reduce").checked = params.get("reduce") === "1";
   if (params.has("outline")) $("outline").checked = params.get("outline") === "1";
   if (params.has("pin")) $("pinCorners").checked = params.get("pin") === "1";
+  if (params.has("minArea")) $("minArea").value = params.get("minArea");
   if (params.has("decimals")) $("decimals").value = params.get("decimals");
   if (params.has("verts")) $("showVerts").checked = params.get("verts") === "1";
   // view=lat,lng,zoom: dónde mirar al abrir la capa.
@@ -545,6 +562,7 @@
     if (o.reduce) q.set("reduce", "1");
     if (o.outline) q.set("outline", "1");
     if (o.pin) q.set("pin", "1");
+    if (o.minArea) q.set("minArea", o.minArea);
     if (o.decimals) q.set("decimals", o.decimals);
     if (loadedUrl) {
       const c = map.getCenter();
@@ -577,9 +595,27 @@
   function syncPin() {
     $("pinHint").textContent = $("pinCorners").checked
       ? "Pixels joined by a corner stay hanging from that point."
-      : "Pixels joined by a corner come apart when smoothed.";
+      : "Pixels joined by a corner come apart when smoothed. Where two zones meet in a checkerboard, the pair with more area stays joined.";
   }
   $("pinCorners").onchange = () => { syncPin(); run(); };
+  // Área mínima: con píxel estimado, la barra va de a un píxel hasta 100
+  // píxeles; si no, de a 50 m² hasta 1 ha. El número admite cualquier valor.
+  function syncMinArea() {
+    const a = Number($("minArea").value) || 0;
+    const px = pixel ? pixel * pixel : null;
+    const range = $("minAreaRange");
+    range.step = px ? String(px) : "50";
+    range.max = String(Math.max(px ? 100 * px : 10000, a));
+    range.value = a;
+    const ha = a >= 10000 ? ` (${num(a / 10000, 2)} ha)` : "";
+    let t;
+    if (!a) t = "Off. Merges small patches (single pixels, specks) into a neighbor before smoothing.";
+    else if (px) t = `Patches under ${num(a / px, a % px ? 1 : 0)} pixels${ha} merge into the neighbor they share the most border with.`;
+    else t = `Patches under ${num(a)} m²${ha} merge into the neighbor they share the most border with.`;
+    $("minAreaHint").textContent = t;
+  }
+  $("minAreaRange").oninput = () => { $("minArea").value = $("minAreaRange").value; syncMinArea(); run(); };
+  $("minArea").oninput = () => { syncMinArea(); run(); };
   $("mode").onchange = () => { syncReduce(); run(); };
   $("reduce").onchange = () => { syncReduce(); run(); };
   $("decimals").onchange = () => run();
@@ -594,7 +630,7 @@
     const blob = new Blob([resultJson], { type: "application/geo+json" });
     const a = Object.assign(document.createElement("a"), {
       href: URL.createObjectURL(blob),
-      download: `smoothed_${$("mode").value}_${$("scale").value}m${$("reduce").checked && $("mode").value === "smooth" ? "_reduced" : ""}${$("outline").checked ? "_outline" : ""}${$("pinCorners").checked ? "_pinned" : ""}${$("decimals").value ? `_${$("decimals").value}dec` : ""}.geojson`,
+      download: `smoothed_${$("mode").value}_${$("scale").value}m${$("reduce").checked && $("mode").value === "smooth" ? "_reduced" : ""}${$("outline").checked ? "_outline" : ""}${$("pinCorners").checked ? "_pinned" : ""}${Number($("minArea").value) ? `_min${$("minArea").value}m2` : ""}${$("decimals").value ? `_${$("decimals").value}dec` : ""}.geojson`,
     });
     a.click();
     URL.revokeObjectURL(a.href);
@@ -602,6 +638,7 @@
   syncReduce();
   syncOutline();
   syncPin();
+  syncMinArea();
 
   msg("Loading the engine…", true);
   await ready;

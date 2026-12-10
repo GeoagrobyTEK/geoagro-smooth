@@ -19,6 +19,13 @@
 //! spread along the curve; with [`Options::reduce_vertices`] on, it drops
 //! the vertices the curve does not need.
 //!
+//! With [`Options::min_area_m2`], the patches smaller than that are first
+//! merged into the neighbor they share the longest border with (a sieve, on
+//! the polygons): single pixels and specks pin the borders at every corner
+//! where three or four zones meet. And unless [`Options::pin_corners`] is
+//! on, a checkerboard of two zones is resolved when smoothing: the pair
+//! with more area stays joined through the corner and the other comes apart.
+//!
 //! Only WGS84 coordinates (EPSG:4326, longitude/latitude in degrees) are
 //! supported; distances are in meters.
 //!
@@ -63,7 +70,7 @@ impl std::str::FromStr for Mode {
 }
 
 /// Options for [`smooth_coverage_with`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     pub mode: Mode,
     /// In [`Mode::Smooth`], drop the vertices the smoothed curve does not
@@ -82,13 +89,26 @@ pub struct Options {
     /// joined by a corner or a hole touching the edge of its polygon
     /// (default: `false`). Fixed, each part is rounded hanging from that
     /// point; free, the borders run past it and the parts come apart a
-    /// little. Vertices where different zones meet are always fixed.
+    /// little. Vertices where different zones meet are always fixed, except
+    /// in a checkerboard of two zones (four parts around a vertex, each
+    /// zone's two in diagonal): when smoothing with this off, the pair with
+    /// more area stays joined through the corner and the other comes apart.
     pub pin_corners: bool,
+    /// Before reshaping, merge every patch (polygon) smaller than this, in
+    /// m², into the neighbor it shares the longest border with, smallest
+    /// first (default: `0`, off). It is the sieve of a classified raster:
+    /// single pixels and small specks pin the borders at every corner where
+    /// three or four zones meet, and without them the borders come out
+    /// rounder. When a patch leaves, the parts of a zone it kept apart are
+    /// dissolved into one polygon. Parts that touch only by a corner count
+    /// as separate patches. Patches that touch no other zone stay. The
+    /// merged area counts in [`Output::swapped_area_m2`].
+    pub min_area_m2: f64,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { mode: Mode::Smooth, reduce_vertices: false, smooth_outline: false, pin_corners: false }
+        Options { mode: Mode::Smooth, reduce_vertices: false, smooth_outline: false, pin_corners: false, min_area_m2: 0.0 }
     }
 }
 
@@ -99,6 +119,8 @@ pub enum Error {
     NotWgs84 { x: f64, y: f64 },
     /// `scale_m` is negative or not a number.
     BadScale(f64),
+    /// `min_area_m2` is negative or not a number.
+    BadMinArea(f64),
     BadMode(String),
     /// Malformed or unsupported WKB.
     Wkb(String),
@@ -112,6 +134,7 @@ impl std::fmt::Display for Error {
                 "coordinate ({x}, {y}) is not WGS84 longitude/latitude; reproject the layer to EPSG:4326 first"
             ),
             Error::BadScale(s) => write!(f, "scale must be a number >= 0 (meters), got {s}"),
+            Error::BadMinArea(a) => write!(f, "minimum area must be a number >= 0 (m²), got {a}"),
             Error::BadMode(m) => write!(f, "unknown mode {m:?}: use \"smooth\" or \"simplify\""),
             Error::Wkb(m) => write!(f, "invalid WKB: {m}"),
         }
@@ -155,6 +178,10 @@ pub fn smooth_coverage_with(zones: &[Vec<Polygon>], scale_m: f64, options: Optio
     if !(scale_m >= 0.0 && scale_m.is_finite()) {
         return Err(Error::BadScale(scale_m));
     }
+    let min_area = options.min_area_m2;
+    if !(min_area >= 0.0 && min_area.is_finite()) {
+        return Err(Error::BadMinArea(min_area));
+    }
     for p in zones.iter().flatten() {
         for &(x, y) in std::iter::once(&p.outer).chain(&p.holes).flatten() {
             if !(x.is_finite() && y.is_finite() && (-180.0..=180.0).contains(&x) && (-90.0..=90.0).contains(&y)) {
@@ -166,14 +193,33 @@ pub fn smooth_coverage_with(zones: &[Vec<Polygon>], scale_m: f64, options: Optio
     // shapefiles): si quedaran así, el control de huecos fallaría en todas
     // las vueltas y sus bordes quedarían sin suavizar.
     let renested: Vec<Option<Vec<Polygon>>> = zones.iter().map(|z| geom::renest(z)).collect();
-    let slices: Vec<&[Polygon]> = zones.iter().zip(&renested).map(|(z, r)| r.as_deref().unwrap_or(z)).collect();
+    let mut slices: Vec<&[Polygon]> = zones.iter().zip(&renested).map(|(z, r)| r.as_deref().unwrap_or(z)).collect();
+    let sieved = topo::sieve::sieve(&slices, min_area);
+    if let Some(s) = &sieved {
+        slices = s.zones.iter().map(Vec::as_slice).collect();
+    }
+    let sieved_m2 = sieved.as_ref().map_or(0.0, |s| s.moved_m2);
     let mode = match options.mode {
         Mode::Smooth if options.reduce_vertices => topo::Reshape::Smooth,
         Mode::Smooth => topo::Reshape::SmoothDense,
         Mode::Simplify => topo::Reshape::Simplify,
     };
-    let done = topo::reshape_coverage(&slices, scale_m, mode, options.smooth_outline, options.pin_corners);
-    Ok(Output { zones: done.polygons, swapped_area_m2: done.swapped_m2 })
+    // Dameros de dos zonas: al suavizar, el par con más área queda unido
+    // por la esquina y el otro se separa (con las esquinas fijas, o al
+    // simplificar, todos quedan colgados del vértice).
+    let joined = match options.mode {
+        Mode::Smooth if !options.pin_corners && scale_m > 0.0 => topo::sieve::join_checkerboards(&slices),
+        _ => None,
+    };
+    if let Some(j) = &joined {
+        slices = j.zones.iter().map(Vec::as_slice).collect();
+    }
+    let joints = joined.as_ref().map_or(&[][..], |j| j.at.as_slice());
+    let mut done = topo::reshape_coverage_at(&slices, scale_m, mode, options.smooth_outline, options.pin_corners, joints);
+    if let Some(j) = &joined {
+        topo::sieve::split_pinches(&mut done.polygons, &j.split);
+    }
+    Ok(Output { zones: done.polygons, swapped_area_m2: done.swapped_m2 + sieved_m2 })
 }
 
 #[cfg(test)]

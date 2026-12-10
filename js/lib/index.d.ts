@@ -37,9 +37,21 @@ export interface Options {
    * joined by a corner or a hole touching the edge of its polygon
    * (default: false). Fixed, each part is rounded hanging from that point;
    * free, the borders run past it and the parts come apart a little.
-   * Vertices where different polygons meet along borders are always fixed.
+   * Vertices where different polygons meet along borders are always fixed,
+   * except in a checkerboard of two zones (four parts around a vertex, each
+   * zone's two in diagonal): with this off, when smoothing, the pair with
+   * more area stays joined through the corner and the other comes apart.
    */
   pinCorners?: boolean;
+  /**
+   * In square meters. Before reshaping, merge every polygon smaller than
+   * this into the neighbor it shares the longest border with, smallest
+   * first (the sieve of a classified raster). Single pixels and small specks
+   * pin the borders at every corner where three or four zones meet; without
+   * them the borders come out rounder. Polygons that touch no other stay.
+   * The merged area counts in swappedAreaM2. Default: 0 (off).
+   */
+  minArea?: number;
 }
 
 /** Resolves when the WebAssembly engine is loaded. */

@@ -20,6 +20,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::geom::{self, Polygon, Ring};
 
+pub(crate) mod sieve;
+
 /// Por debajo de esta tolerancia el borde queda como estaba.
 const MIN_TOL_M: f64 = 0.1;
 /// Un anillo que cambiaría más que esto de área se simplifica menos.
@@ -79,6 +81,12 @@ impl Topology {
     /// `pin_corners`: dejar fijos también los vértices donde los anillos
     /// solo se tocan (ver más abajo).
     fn build(features: &[&[Polygon]], pin_corners: bool) -> Topology {
+        Topology::build_with(features, pin_corners, &[])
+    }
+
+    /// Como [`Topology::build`]; en los vértices `joints` (dameros unidos)
+    /// se suelta también el anillo que pasa dos veces.
+    fn build_with(features: &[&[Polygon]], pin_corners: bool, joints: &[(f64, f64)]) -> Topology {
         let mut index: HashMap<(i64, i64), usize> = HashMap::new();
         let mut pts: Vec<(f64, f64)> = Vec::new();
         let mut rings: Vec<RingTopo> = Vec::new();
@@ -137,7 +145,11 @@ impl Topology {
         }
         let mut is_node: Vec<bool> = degree.iter().map(|&d| d != 2).collect();
         if !pin_corners {
-            release_corner_touches(&seqs, &degree, &mut is_node);
+            let twice: HashSet<usize> = joints
+                .iter()
+                .filter_map(|p| index.get(&((p.0 * QUANTUM).round() as i64, (p.1 * QUANTUM).round() as i64)).copied())
+                .collect();
+            release_corner_touches(&seqs, &degree, &mut is_node, &twice);
         }
         for seq in &seqs {
             let n = seq.len();
@@ -512,8 +524,9 @@ impl Topology {
 /// que usan un mismo lado lo siguen por el mismo lado de salida: así los
 /// bordes quedan bien definidos sin cortarlos ahí. Donde se juntan zonas
 /// distintas (una T, cuatro zonas en cruz) los anillos doblan para lados
-/// distintos y el vértice queda fijo.
-fn release_corner_touches(seqs: &[Vec<usize>], degree: &[u32], is_node: &mut [bool]) {
+/// distintos y el vértice queda fijo. En `twice` (dameros unidos) un anillo
+/// puede pasar dos veces: el que une las dos partes.
+fn release_corner_touches(seqs: &[Vec<usize>], degree: &[u32], is_node: &mut [bool], twice: &HashSet<usize>) {
     let undirected = |a: usize, b: usize| (a.min(b), a.max(b));
     let mut partner: HashMap<(usize, (usize, usize)), (usize, usize)> = HashMap::new();
     let mut keep = vec![false; is_node.len()];
@@ -526,7 +539,7 @@ fn release_corner_touches(seqs: &[Vec<usize>], degree: &[u32], is_node: &mut [bo
                 continue;
             }
             let (a, b) = (undirected(prev, v), undirected(v, next));
-            if !seen.insert(v) || a == b {
+            if (!seen.insert(v) && !twice.contains(&v)) || a == b {
                 keep[v] = true;
                 continue;
             }
@@ -1097,12 +1110,19 @@ pub struct Reshaped {
 /// del lote y los huecos sin dosis se rehacen igual solo con `outline`; si
 /// no, quedan como estaban. Con `pin_corners`, los vértices donde los
 /// anillos solo se tocan quedan fijos, como los nodos.
+#[cfg(test)]
 pub fn reshape_coverage(features: &[&[Polygon]], tol_m: f64, mode: Reshape, outline: bool, pin_corners: bool) -> Reshaped {
+    reshape_coverage_at(features, tol_m, mode, outline, pin_corners, &[])
+}
+
+/// Como [`reshape_coverage`], con los vértices de los dameros unidos
+/// (ver [`sieve::join_checkerboards`]).
+pub fn reshape_coverage_at(features: &[&[Polygon]], tol_m: f64, mode: Reshape, outline: bool, pin_corners: bool, joints: &[(f64, f64)]) -> Reshaped {
     let unchanged = || Reshaped { polygons: features.iter().map(|f| f.to_vec()).collect(), swapped_m2: 0.0 };
     if !(tol_m.is_finite() && tol_m > 0.0) {
         return unchanged();
     }
-    let mut topo = Topology::build(features, pin_corners);
+    let mut topo = Topology::build_with(features, pin_corners, joints);
     let mut pts = topo.pts.clone();
     let redo = |pts: &mut Vec<(f64, f64)>, edge: &Edge, t: f64| match mode {
         Reshape::Simplify => simplify_edge(pts, edge, t),

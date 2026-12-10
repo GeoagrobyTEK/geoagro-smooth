@@ -57,6 +57,7 @@ def smooth_with_stats(
     reduce_vertices: bool | None = None,
     smooth_outline: bool = False,
     pin_corners: bool = False,
+    min_area: float = 0.0,
 ) -> SmoothResult:
     """Like :func:`smooth`, but also returns the area that changed polygon."""
     if mode not in _MODES:
@@ -81,7 +82,7 @@ def smooth_with_stats(
             raise TypeError(f"only Polygon and MultiPolygon are supported, got {g.geom_type}")
 
     wkb = shapely.to_wkb(geoms, output_dimension=2)
-    out_wkb, swapped = smooth_wkb(list(wkb), float(scale), mode, bool(reduce_vertices), bool(smooth_outline), bool(pin_corners))
+    out_wkb, swapped = smooth_wkb(list(wkb), float(scale), mode, bool(reduce_vertices), bool(smooth_outline), bool(pin_corners), float(min_area))
     out = shapely.from_wkb(np.array(out_wkb, dtype=object))
 
     if single:
@@ -106,6 +107,7 @@ def smooth(
     reduce_vertices: bool | None = None,
     smooth_outline: bool = False,
     pin_corners: bool = False,
+    min_area: float = 0.0,
 ) -> Any:
     """Smooth (or simplify) the borders shared between polygons.
 
@@ -142,7 +144,18 @@ def smooth(
         default (``False``) the borders run past them and the parts come
         apart a little; fixed, each part is rounded hanging from that point.
         Vertices where different polygons meet along borders are always
-        fixed.
+        fixed, except in a checkerboard of two zones (four parts around a
+        vertex, each zone's two in diagonal): with this off, when smoothing,
+        the pair with more area stays joined through the corner and the
+        other comes apart.
+    min_area
+        In square meters. Before reshaping, merge every polygon smaller than
+        this into the neighbor it shares the longest border with, smallest
+        first (the sieve of a classified raster). Single pixels and small
+        specks pin the borders at every corner where three or four zones
+        meet; without them the borders come out rounder. Polygons that touch
+        no other stay. The merged area counts in the swapped area. ``0``
+        (default) turns it off.
 
     Returns
     -------
@@ -156,4 +169,5 @@ def smooth(
         reduce_vertices=reduce_vertices,
         smooth_outline=smooth_outline,
         pin_corners=pin_corners,
+        min_area=min_area,
     ).data

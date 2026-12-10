@@ -49,7 +49,7 @@ fn from_polygon(p: &Polygon) -> Vec<Vec<Position>> {
         .collect()
 }
 
-/// `smoothGeometries(geometries, scaleM, mode, reduceVertices, smoothOutline, pinCorners)`: one
+/// `smoothGeometries(geometries, scaleM, mode, reduceVertices, smoothOutline, pinCorners, minAreaM2)`: one
 /// GeoJSON Polygon / MultiPolygon (or null) per zone. Returns
 /// `{ geometries, swappedAreaM2 }`.
 #[wasm_bindgen(js_name = smoothGeometries)]
@@ -60,9 +60,10 @@ pub fn smooth_geometries(
     reduce_vertices: bool,
     smooth_outline: bool,
     pin_corners: bool,
+    min_area_m2: f64,
 ) -> Result<JsValue, JsError> {
     let mode: Mode = mode.parse()?;
-    let options = Options { mode, reduce_vertices, smooth_outline, pin_corners };
+    let options = Options { mode, reduce_vertices, smooth_outline, pin_corners, min_area_m2 };
     let input: Vec<Option<Geometry>> = serde_wasm_bindgen::from_value(geometries)
         .map_err(|e| JsError::new(&format!("expected an array of GeoJSON Polygon/MultiPolygon geometries: {e}")))?;
     let mut zones = Vec::with_capacity(input.len());

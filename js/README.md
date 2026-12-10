@@ -53,9 +53,15 @@ layer.</sub>
   - Shared borders stay shared.
   - Points where three or more classes meet do not move.
   - Pixels joined only by a corner come apart a little instead of hanging
-    from that point.
+    from that point. Where two classes meet in a checkerboard, the pair with
+    more area stays joined through the corner and the other comes apart.
   - The field outline and uncovered holes are left exactly as they are
     (unless you ask to smooth them too).
+- **Small patches removed (optional).** With `min_area`, single pixels and
+  specks are merged into the neighbor they share the most border with before
+  smoothing, like a raster sieve but on the polygons. In noisy maps (quantile
+  zones on 10 m pixels) they pin the borders at every corner; without them
+  the borders come out round.
 - **Valid output.**
   - There are never gaps, overlaps or self-intersections.
   - A border whose smoothing would cause a problem is redone at a smaller
@@ -105,6 +111,7 @@ zones = gpd.read_file("yield_zones.shp").to_crs(4326)
 smoothed = geoagro_smooth.smooth(zones, scale=6)                  # curved borders
 lighter = geoagro_smooth.smooth(zones, scale=6, reduce_vertices=True)  # curved, fewer vertices
 rounded = geoagro_smooth.smooth(zones, scale=6, smooth_outline=True)  # the field outline too
+cleaned = geoagro_smooth.smooth(zones, scale=6, min_area=16)  # first merge patches under 4 pixels
 simplified = geoagro_smooth.smooth(zones, scale=6, mode="simplify")  # straight borders
 
 result = geoagro_smooth.smooth_with_stats(zones, scale=6)
@@ -129,6 +136,7 @@ await ready; // loads the WebAssembly engine (immediate in Node)
 const smoothed = smooth(featureCollection, { scale: 6 });
 const lighter = smooth(featureCollection, { scale: 6, reduceVertices: true });
 const rounded = smooth(featureCollection, { scale: 6, smoothOutline: true });
+const cleaned = smooth(featureCollection, { scale: 6, minArea: 16 }); // first merge patches under 4 pixels
 const { data, swappedAreaM2 } = smoothWithStats(featureCollection, { scale: 6, mode: "smooth" });
 ```
 
@@ -150,6 +158,9 @@ println!("{} m² changed class", out.swapped_area_m2);
 
 let reduce = Options { reduce_vertices: true, ..Options::default() };
 let lighter = smooth_coverage_with(&zones, 6.0, reduce)?;
+
+let sieve = Options { min_area_m2: 16.0, ..Options::default() };
+let cleaned = smooth_coverage_with(&zones, 6.0, sieve)?;
 ```
 
 ## Choosing the scale
@@ -193,7 +204,11 @@ lines are the original pixel borders.</sub>
   where polygons only touch: two pixels joined by a corner, or a hole that
   touches the edge of its polygon. By default they are free, so the borders
   run past them and the parts come apart a little. Fixed, a pixel joined by a
-  corner gets rounded hanging from that point.
+  corner gets rounded hanging from that point. A checkerboard of two classes
+  (four parts around a vertex, each class's two in diagonal) is resolved by
+  default too: the pair with more area stays joined through the corner, with
+  a neck, and the other pair comes apart. With `pin_corners=True`, or in
+  `"simplify"` mode, the four parts stay hanging from the vertex.
 
   ![pin_corners on and off, in the test bench](https://raw.githubusercontent.com/GeoagrobyTEK/geoagro-smooth/main/docs/images/pin_corners.png)
 
@@ -205,6 +220,49 @@ lines are the original pixel borders.</sub>
 - **`smooth_with_stats` / `smoothWithStats`** report the area that changed
   class, so you can choose the scale with a number in hand.
 
+## Removing small patches
+
+Maps made from large pixels with many classes (quantile zones on 10 m
+Sentinel-2 pixels, for example) are full of single pixels and specks. Every
+corner where three or four classes meet is a node that does not move, so the
+borders between those specks are single pixel sides that cannot curve, and
+the map looks half smoothed whatever the scale.
+
+**`min_area`** (square meters; `minArea` in JavaScript, `min_area_m2` in Rust)
+merges every polygon smaller than that into the neighbor it shares the
+longest border with, before smoothing:
+
+- The smallest goes first. A patch that grows by taking in another is checked
+  again, and merges in turn if it is still too small.
+- Ties go to the larger neighbor.
+- When a patch leaves, the neighbor that takes it in may end up touching
+  another part of its own class along a border (the patch was keeping them
+  apart): they are dissolved into one polygon.
+- Parts that touch only by a corner count as separate patches (4-connected),
+  as `gdal_polygonize` makes them.
+- A patch that touches no other class (an island in the outline or in a hole
+  without data) stays. Holes without data are not filled.
+- The merged area counts in the swapped area.
+
+Think of it in pixels: `min_area = N × pixel²`. 2 to 4 pixels remove the
+noise; larger values also give up real detail, and the swapped area grows
+fast. On a 27 ha field of 5 quantile classes with 10 m pixels (172 patches),
+smoothed at 10 m:
+
+| `min_area` | Patches left | Area that changes class |
+|---|---|---|
+| 0 | 159 (joined checkerboards only) | 1.0 ha |
+| 400 m² (4 pixels) | 76 | 2.3 ha |
+| 1000 m² (10 pixels) | 35 | 4.3 ha |
+
+It plays the role of `min_island_size` in
+[MultiClean](https://github.com/DPIRD-DMA/MultiClean) or of `gdal_sieve`, but
+on the polygons, so it needs no raster. Two differences with MultiClean: a
+removed patch goes whole to one neighbor (MultiClean gives each pixel the
+nearest class, so a long patch between two classes is split between them),
+and connectivity is always 4. If you have the raster, cleaning it before
+polygonizing and then smoothing here also works.
+
 ## Parameters
 
 | Parameter | Description |
@@ -212,7 +270,8 @@ lines are the original pixel borders.</sub>
 | `scale` | Meters. In `"smooth"` mode it is the smoothing scale; in `"simplify"` mode it is the Douglas-Peucker tolerance. `0` returns the input unchanged. Recommended: 1 pixel for pixels of 5 m or more, 3 pixels for smaller ones. |
 | `mode` | `"smooth"` (default): curved borders without stairs. `"simplify"`: fewer vertices, straight borders. |
 | `reduce_vertices` / `reduceVertices` | Only for `"smooth"`. `False` (default): every shared border keeps at least as many vertices as it had, spread along the curve. `True`: drop the vertices the curve does not need. `"simplify"` always reduces vertices, so it rejects `False`. |
-| `pin_corners` / `pinCorners` | `False` (default): where polygons only touch at a vertex (pixels joined by a corner, a hole touching its polygon's edge), the borders run past it and come apart a little. `True`: that vertex stays fixed. Vertices where different polygons meet along borders are always fixed. |
+| `min_area` / `minArea` | Square meters (`min_area_m2` in Rust). Before reshaping, merge every polygon smaller than this into the neighbor it shares the longest border with, smallest first, and dissolve the parts of a class left touching. `0` (default): off. See "Removing small patches". |
+| `pin_corners` / `pinCorners` | `False` (default): where polygons only touch at a vertex (pixels joined by a corner, a hole touching its polygon's edge), the borders run past it and come apart a little; in a checkerboard of two classes, when smoothing, the pair with more area stays joined and the other comes apart. `True`: those vertices stay fixed. Other vertices where different polygons meet along borders are always fixed. |
 | `smooth_outline` / `smoothOutline` | `False` (default): the outline of the layer and uncovered holes are left exactly as they are. `True`: they are reshaped like the shared borders, with the points where they meet a shared border fixed. Where an outline touches another polygon without sharing vertices, only the stretch around the contact is left as it was. |
 
 Each input geometry is one **zone**: a class (MultiPolygon), a feature, or a
@@ -276,7 +335,10 @@ on a map, without installing anything.
 
 - Loads a zipped shapefile, `.shp` + `.dbf` + `.prj`, or GeoJSON, in any CRS
   with a `.prj`, or a sample map.
-- Estimates the pixel size and starts from the recommended scale.
+- Estimates the pixel size and starts from the recommended scale. The
+  minimum area slider moves one pixel at a time and says how many pixels it
+  is.
+- Counts the patches (polygon parts) before and after.
 - Shows vertices, area that changed class, time and file sizes before and
   after, and downloads the result as GeoJSON.
 - Writes the Python and JavaScript code for the options you chose.
@@ -292,6 +354,19 @@ cd js && npm run demo     # builds the engine and opens http://127.0.0.1:8765/de
 
 ## How it works
 
+0. **Clean-up** (optional, before anything else).
+   - With `min_area`, the patches under it are merged into their neighbors,
+     smallest first. Each merged group is rebuilt from the sides its parts do
+     not share with each other; where it touches itself at a corner it is
+     split there, into separate polygons or into an outer ring and a hole
+     that touches it.
+   - When smoothing, without `pin_corners`, each checkerboard of two zones is
+     resolved: the two polygons of the pair with more area become one, whose
+     ring passes twice through the vertex (if that pair is already joined
+     elsewhere, the other pair is tried, since joining it again would wall
+     in the other zone). That vertex is then not a node, so smoothing opens a
+     neck there and the other pair comes apart. A ring that still passes
+     twice through a vertex at the end is split there.
 1. **Topology.**
    - Rings are split into *edges* between *nodes*, the points where three or
      more zones meet. A vertex where rings only touch (pixels joined by a
@@ -325,7 +400,8 @@ cd js && npm run demo     # builds the engine and opens http://127.0.0.1:8765/de
 
 The *swapped area* is the area between the original and the new borders, which
 is the area that changed zone (with `smooth_outline`, plus the area that
-entered or left the layer at its outline).
+entered or left the layer at its outline; with `min_area`, plus the area of
+the merged patches).
 
 ## Development
 

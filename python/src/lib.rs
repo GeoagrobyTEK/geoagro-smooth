@@ -6,12 +6,12 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-/// smooth_wkb(geoms, scale_m, mode, reduce_vertices=False, smooth_outline=False, pin_corners=False)
+/// smooth_wkb(geoms, scale_m, mode, reduce_vertices=False, smooth_outline=False, pin_corners=False, min_area_m2=0.0)
 ///     -> (list[bytes | None], swapped_area_m2)
 ///
 /// `geoms`: one WKB Polygon/MultiPolygon (or None) per zone.
 #[pyfunction]
-#[pyo3(signature = (geoms, scale_m, mode, reduce_vertices = false, smooth_outline = false, pin_corners = false))]
+#[pyo3(signature = (geoms, scale_m, mode, reduce_vertices = false, smooth_outline = false, pin_corners = false, min_area_m2 = 0.0))]
 fn smooth_wkb(
     py: Python<'_>,
     geoms: Vec<Option<Bound<'_, PyBytes>>>,
@@ -20,10 +20,11 @@ fn smooth_wkb(
     reduce_vertices: bool,
     smooth_outline: bool,
     pin_corners: bool,
+    min_area_m2: f64,
 ) -> PyResult<(Vec<Option<Py<PyBytes>>>, f64)> {
     let err = |e: geoagro_smooth::Error| PyValueError::new_err(e.to_string());
     let mode: Mode = mode.parse().map_err(err)?;
-    let options = Options { mode, reduce_vertices, smooth_outline, pin_corners };
+    let options = Options { mode, reduce_vertices, smooth_outline, pin_corners, min_area_m2 };
     let parsed: Vec<Option<wkb::Geometry>> = geoms
         .iter()
         .map(|g| g.as_ref().map(|b| wkb::read(b.as_bytes())).transpose())
