@@ -255,13 +255,10 @@ smoothed at 10 m:
 | 400 m² (4 pixels) | 76 | 2.3 ha |
 | 1000 m² (10 pixels) | 35 | 4.3 ha |
 
-It plays the role of `min_island_size` in
-[MultiClean](https://github.com/DPIRD-DMA/MultiClean) or of `gdal_sieve`, but
-on the polygons, so it needs no raster. Two differences with MultiClean: a
-removed patch goes whole to one neighbor (MultiClean gives each pixel the
-nearest class, so a long patch between two classes is split between them),
-and connectivity is always 4. If you have the raster, cleaning it before
-polygonizing and then smoothing here also works.
+It plays the role of `gdal_sieve`, but on the polygons, so it needs no
+raster. A removed patch goes whole to one neighbor, and connectivity is
+always 4. If you have the raster, sieving it before polygonizing and then
+smoothing here also works.
 
 ## Parameters
 
