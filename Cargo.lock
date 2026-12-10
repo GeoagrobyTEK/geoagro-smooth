@@ -40,11 +40,11 @@ dependencies = [
 
 [[package]]
 name = "geoagro-smooth"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "geoagro-smooth-js"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "geoagro-smooth",
  "serde",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "geoagro-smooth-py"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "geoagro-smooth",
  "pyo3",
