@@ -228,6 +228,14 @@ corner where three or four classes meet is a node that does not move, so the
 borders between those specks are single pixel sides that cannot curve, and
 the map looks half smoothed whatever the scale.
 
+![A noisy 5-class map with 10 m pixels, smoothed without and with a minimum area](https://raw.githubusercontent.com/GeoagrobyTEK/geoagro-smooth/main/docs/images/min_area.png)
+
+<sub>A synthetic map of 5 quantile classes on 10 m pixels, smoothed at 10 m.
+Dashed: the original pixel borders. Without a minimum area, every speck is
+rounded into a little blob; with `min_area=400` (4 pixels), they join their
+neighbors and the borders between the large zones come out round. Script:
+`docs/min_area_figure.py`.</sub>
+
 **`min_area`** (square meters; `minArea` in JavaScript, `min_area_m2` in Rust)
 merges every polygon smaller than that into the neighbor it shares the
 longest border with, before smoothing:
